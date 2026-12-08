@@ -1992,7 +1992,8 @@ class EZFIG_GUI(QMainWindow):
         self._theme_actions = {}
         from pyfigures.gui.theme import apply_theme, load_saved_theme
         _current_theme = load_saved_theme()
-        for theme_name, label in (('system', 'System (auto)'), ('light', 'Light'), ('dark', 'Dark')):
+        from pyfigures.gui.theme import THEMES, LABELS
+        for theme_name, label in ((t, LABELS[t]) for t in THEMES):
             act = QAction(label, self)
             act.setCheckable(True)
             act.setChecked(theme_name == _current_theme)
@@ -2143,7 +2144,7 @@ class EZFIG_GUI(QMainWindow):
 
     def _apply_theme(self, theme_name):
         from pyfigures.gui.theme import apply_theme
-        resolved = apply_theme(theme_name)  # returns 'light' or 'dark'
+        resolved = apply_theme(theme_name)  # returns 'light', 'dark' or 'warm'
         for name, act in self._theme_actions.items():
             act.setChecked(name == theme_name)
         self._reload_toolbar_icons(resolved)

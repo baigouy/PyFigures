@@ -556,6 +556,10 @@ def test_theme_actions_switch_and_restore(gui, qapp):
     assert qapp.palette().window().color().lightness() < 128
     gui._theme_actions["light"].trigger()
     assert qapp.palette().window().color().lightness() > 128
+    gui._theme_actions["warm"].trigger()
+    assert gui._theme_actions["warm"].isChecked() and not gui._theme_actions["light"].isChecked()
+    assert qapp.palette().window().color().name() == "#f6efe5"
+    assert user_prefs.load_theme() == "warm"
     gui._apply_theme(original)
 
 

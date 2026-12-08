@@ -608,6 +608,7 @@
         <tr><td><strong>Theme → System (auto)</strong></td><td>Follows the operating system's light/dark setting.</td></tr>
         <tr><td><strong>Theme → Light</strong></td><td>Switches the application to the default light color scheme. The choice is remembered across sessions.</td></tr>
         <tr><td><strong>Theme → Dark</strong></td><td>Switches the application to a dark color scheme (dark-gray backgrounds, light text). The figure/canvas area turns near-black. The choice is remembered across sessions.</td></tr>
+        <tr><td><strong>Theme → Warm</strong></td><td>Switches the application to a cream and brown light color scheme. The choice is remembered across sessions.</td></tr>
         <tr><td><strong>Show the 'double-click to edit' hint</strong></td><td>The reminder bubble shown once per session after images are added.</td></tr>
         <tr><td><strong>Open the chat at start-up</strong></td><td>The chat sidebar opens beside the figure every time PyFigures starts (when the chat package is installed). On by default (pip installs and the standalone apps; not in PyFigures Web Chat, which opens with the web page); untick it to start without the chat. For no AI at all, install <code>pyfigures-noai</code> instead of <code>pyfigures</code>: no chat sidebar package, and no chat or MCP entries.</td></tr>
         <tr><td><strong>Share the open figure with AI apps at start-up</strong></td><td>Every time PyFigures starts, AI apps registered in <em>Tools → MCP server…</em> (Hermes Agent, Claude, LM Studio…) can edit the figure open in the window through their <code>pyfigures-live</code> server: each edit appears here as one undo step, nothing is saved until you save. On this computer only. Off until chosen; <strong>Register</strong> in <em>Tools → MCP server…</em> turns it on.</td></tr>
@@ -1425,15 +1426,18 @@
   <section id="ui-theme">
     <h2>UI theme</h2>
     <p>
-      PyFigures supports <strong>Light</strong> and <strong>Dark</strong> color schemes, switchable
-      at any time from <strong>View → Theme</strong>. The active theme is stored in your user
-      settings and restored automatically on the next launch — no manual configuration needed.
+      PyFigures supports <strong>System (auto)</strong>, <strong>Light</strong>, <strong>Dark</strong>
+      and <strong>Warm</strong> color schemes, switchable at any time from <strong>View → Theme</strong>.
+      The active theme is stored in your user settings and restored automatically on the next
+      launch — no manual configuration needed. The chat panel takes the same colours.
     </p>
     <div class="table-wrap">
       <table>
         <tr><th>Theme</th><th>Description</th></tr>
+        <tr><td><strong>System (auto)</strong></td><td>The default: Light or Dark, following the operating system's setting when PyFigures starts or the theme is picked.</td></tr>
         <tr><td><strong>Light</strong></td><td>Default system appearance — white/gray backgrounds, dark text.</td></tr>
         <tr><td><strong>Dark</strong></td><td>Dark-gray backgrounds, light text, near-black canvas area. Easier on the eyes in low-light environments.</td></tr>
+        <tr><td><strong>Warm</strong></td><td>Cream backgrounds and brown text, a soft light theme.</td></tr>
       </table>
     </div>
     <div class="callout">

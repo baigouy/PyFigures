@@ -2825,7 +2825,7 @@ def sharing_steps() -> list[TutorialStep]:
         TutorialStep(
             title='Step 9 — Switch the interface theme',
             message=(
-                'Open <b>View → Theme</b> and pick a light or dark theme for the '
+                'Open <b>View → Theme</b> and pick System, Light, Dark or Warm for the '
                 'editor.<br><br>'
                 'This only changes the <i>application</i> appearance — your figure '
                 'and its exports are unaffected.<br><br>'

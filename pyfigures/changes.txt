@@ -1,3 +1,6 @@
+08/12/2026
+-View → Theme: added Warm (cream and brown); themes now come from batoolset.theme, shared by all the apps; System (auto) also follows Windows on Qt 6.4, and the chat panel takes the theme colours
+
 09/04/2026
 -added Light/Dark theme switcher (View → Theme menu); choice is persisted across sessions
 -toolbar icons now update color when switching theme (dark gray for light, light gray for dark)
