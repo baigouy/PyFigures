@@ -485,6 +485,29 @@ def test_chat_sidebar_docks_the_sidecar(qapp, gui, runtime, monkeypatch):
     assert "outside" not in sidebar.notice.text()
 
 
+@_needs_sidecar
+def test_closing_the_chat_frees_the_model_and_keeps_sharing(qapp, gui, runtime, monkeypatch):
+    """User 2026-12-08: a closed chat frees the GPU, but the MCP server keeps the figure."""
+    from qtpy.QtWidgets import QMessageBox
+    from pyfigures.assistant import launch
+    monkeypatch.setattr(launch, "lm_studio_model", lambda: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    g = gui(shareable=True)
+    g.show()
+    dock = g.open_chat_sidebar()
+    calls = []
+    dock.engine.backend.unload = lambda: calls.append("unload")
+    dock.engine.backend.preload = lambda: calls.append("preload")
+    qapp.processEvents()
+    dock.close()
+    qapp.processEvents()
+    assert calls == ["unload"]
+    assert launch.is_sharing(g) and g.share_figure_action.isChecked()
+    assert g.open_chat_sidebar() is dock                      # shown again: loads again
+    qapp.processEvents()
+    assert calls == ["unload", "preload"]
+
+
 def test_launch_flags(qapp, gui, runtime):
     from pyfigures.assistant import launch
     g = gui(shareable=True)

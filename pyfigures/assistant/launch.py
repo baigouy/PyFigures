@@ -249,4 +249,14 @@ def attach_sidecar(window):
     dock = attach_to_window(window, config, window._live_descriptor)
     dock.show()        # created hidden: it only appeared with the window's next show
     dock.needs_model = needs_model(config)
+    dock.visibilityChanged.connect(lambda visible, dock=dock: free_when_closed(dock))
     return dock
+
+
+def free_when_closed(dock):
+    """The chat was closed (its x, or hidden by the app): stop the local model so the
+    GPU is free; showing the chat again loads it again (user 2026-12-08). Only an
+    explicit hide counts: a minimized window or a dock tabbed behind another keeps it."""
+    free = getattr(dock, 'free_model', None)
+    if free is not None and dock.isHidden():
+        free()
