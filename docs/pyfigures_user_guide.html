@@ -1103,7 +1103,7 @@
         llama.cpp already on the computer that is too old for the model is not used. <strong>Or use a model already
         on this computer</strong> lists every model found. Sending a first message with nothing set up does
         the same. The model starts loading when the chat opens, so it is usually ready by the time the first
-        request is typed (a large one takes about a minute), and stops when PyFigures closes. As a guide, a 9-billion-parameter model gave
+        request is typed (a large one takes about a minute); closing the chat stops it and frees the graphics memory (it loads again when the chat is shown), and it stops when PyFigures closes. As a guide, a 9-billion-parameter model gave
         the expected result for 151 of 153 single requests and a 27-billion-parameter model for all of
         them; multi-step requests need the larger models.</li>
       <li><strong>LM Studio's or Ollama's server</strong>, when one is running on this computer: listed

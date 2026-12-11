@@ -643,6 +643,7 @@ ACTIONS = {
     "menu: View > Theme > System (auto)": spec(unchanged, inv=False),
     "menu: View > Theme > Light": spec(unchanged, inv=False),
     "menu: View > Theme > Dark": spec(unchanged, inv=False),
+    "menu: View > Theme > Warm": spec(unchanged, inv=False),
     # ── Help ──
     "menu: Help > About": spec(unchanged, [("PyFigures:", ok)], inv=False),
     # a window beside the figure, not modal (a drop while it was open was lost)
@@ -685,6 +686,7 @@ ELSEWHERE = {
     "menu: View > Theme > System (auto)": ["test_gui_e2e_menus.py::test_theme_entries_switch_the_palette"],
     "menu: View > Theme > Light": ["test_gui_e2e_menus.py::test_theme_entries_switch_the_palette"],
     "menu: View > Theme > Dark": ["test_gui_e2e_menus.py::test_theme_entries_switch_the_palette"],
+    "menu: View > Theme > Warm": ["test_gui_e2e_menus.py::test_theme_entries_switch_the_palette"],
     "menu: Help > User Guide": ["test_gui_e2e_menus.py::test_user_guide_opens_the_bundled_guide"],
     "menu: QC > Check for changed source files…": ["test_gui_e2e_menus.py::test_changed_sources_are_listed"],
     "menu: Tools > Vector PDF panels (PyMuPDF)…": [
@@ -1002,6 +1004,10 @@ def test_theme_entries_switch_the_palette(qapp, e2e_gui, watch):
         assert acts["menu: View > Theme > Dark"].isChecked() and not acts["menu: View > Theme > Light"].isChecked()
         acts["menu: View > Theme > Light"].trigger()
         assert qapp.palette().color(window).lightness() > 150 and load_saved_theme() == "light"
+        acts["menu: View > Theme > Warm"].trigger()            # cream paper, brown ink
+        warm = qapp.palette().color(window)
+        assert warm.lightness() > 150 and warm.red() > warm.blue() and load_saved_theme() == "warm"
+        assert acts["menu: View > Theme > Warm"].isChecked() and not acts["menu: View > Theme > Light"].isChecked()
         acts["menu: View > Theme > System (auto)"].trigger()
         assert load_saved_theme() == "system" and acts["menu: View > Theme > System (auto)"].isChecked()
     finally:

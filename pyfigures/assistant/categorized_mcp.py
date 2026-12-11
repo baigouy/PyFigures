@@ -218,9 +218,10 @@ TOPIC_RULES = (
      '"/" + document.name + "_procedure.json") once (it runs with Tools > Run a procedure… or by dropping the file '
      'on a figure); "run my procedure on this figure": run_procedure_here(procedure_path).'),
     ({'save', 'export', 'pdf', 'png', 'tif', 'tiff', 'svg', 'pptx', 'name', 'file'},
-     'FILES: the open figure\'s file is document in the state ("export it with the same name as the pyf" = '
-     'document.folder + document.name + the extension). Recovery copies are automatic but are not saving: say '
-     'which.'),
+     'FILES: "save" (even "save this image / it as X") = the editable .pyf: save_live_figure; export_figure '
+     'only when the words say export or name a picture format (png, pdf, tif, svg, pptx). The open figure\'s '
+     'file is document in the state ("export it with the same name as the pyf" = document.folder + '
+     'document.name + the extension). Recovery copies are automatic but are not saving: say which.'),
     ({'fake', 'dummy', 'placeholder', 'placeholders', 'empty', 'slots', 'template'},
      'PLACEHOLDERS: fake / dummy images or a layout before the images exist ("3 rows of 2 panels"): '
      'add_placeholder_grid once, never invented scripted images; the user fills the slots later.'),

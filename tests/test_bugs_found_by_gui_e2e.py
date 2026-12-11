@@ -398,10 +398,11 @@ def test_label_text_stays_black_on_a_dark_ui_theme(qapp):
     the white figure, in the exported PNG / PDF too."""
     from qtpy.QtGui import QImage, QPainter
     from batoolset.drawings.shapes.txt2d import TAText2D
-    from pyfigures.gui import theme
+    from batoolset import theme             # View > Theme > Dark = batoolset's 'graphite' (no prefs written)
     old = qapp.palette()
     try:
-        qapp.setPalette(theme._dark_palette())
+        theme.apply_theme(qapp, 'graphite')
+        assert theme.is_dark(qapp.palette())
         txt = TAText2D("<p style='font-size:40pt'>MMMM</p>")
         img = QImage(400, 120, QImage.Format.Format_RGB32)
         img.fill(0xFFFFFF)
@@ -411,6 +412,7 @@ def test_label_text_stays_black_on_a_dark_ui_theme(qapp):
         a = np.frombuffer(img.constBits().asstring(img.sizeInBytes()), np.uint8).reshape(120, 400, 4)[..., :3]
         assert a.min() < 40                  # the darkest glyph pixels are black, not light grey
     finally:
+        theme.apply_theme(qapp, 'default')
         qapp.setPalette(old)
 
 
