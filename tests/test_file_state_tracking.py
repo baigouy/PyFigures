@@ -21,7 +21,15 @@ def sample_tif():
 def gui(qapp):
     from pyfigures.gui.pfgui import EZFIG_GUI
     EZFIG_GUI.show_tips = lambda self: None
-    return EZFIG_GUI()   # not shown -> closeEvent/os._exit is never triggered
+    g = EZFIG_GUI()      # not shown
+    yield g
+    # closed AND deleted: undeleted windows crashed Windows CI (access violation in this
+    # fixture, 2026-12-11) and stopped macOS CI
+    g._dirty = False
+    g._stop_all_img_loaders()
+    g.close()
+    g.deleteLater()
+    qapp.processEvents()
 
 
 def _add_edit(gui, tif):
