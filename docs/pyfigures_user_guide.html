@@ -1097,7 +1097,7 @@
         (from LM Studio, Ollama or the Hugging Face cache, on Windows, macOS and Linux), else says what it
         will download from the internet (size, site) and asks first, then shows the progress. It picks
         the largest model the computer runs: Qwen4 35B-A3B from about 20 GB of graphics memory with 32 GB
-        of system memory (the fastest), Qwen3.8 27B from about 20 GB, Qwen3.5 9B from 8 GB, else Qwen3.5 4B
+        of system memory (the fastest), Qwen3.8 27B from about 20 GB, Bonsai 2.5 27B (a compact ternary model, the fastest tested) from 12 GB on an NVIDIA card, Qwen3.5 9B from 8 GB, else Qwen3.5 4B
         (on Apple Silicon, the unified memory). llama.cpp, which runs the model, is downloaded in its CUDA
         build on an NVIDIA card (about 800 MB, the fastest there), else its Vulkan build (about 40 MB); a
         llama.cpp already on the computer that is too old for the model is not used. <strong>Or use a model already
