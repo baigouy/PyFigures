@@ -33,8 +33,7 @@ def set_app_identity(name):
         app.setWindowIcon(app_icon(name))
     if sys.platform == 'win32' and not getattr(sys, 'frozen', False):
         try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                'aigouy.' + APP_IDS[name].replace(' ', ''))
-        except Exception:
-            pass
+            from batoolset.window_fixes import set_app_id
+        except ImportError:     # batoolset-gui older than 0.2.13
+            return
+        set_app_id('aigouy.' + APP_IDS[name].replace(' ', ''))
