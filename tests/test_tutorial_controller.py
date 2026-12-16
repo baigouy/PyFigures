@@ -417,6 +417,7 @@ def test_stack_steps_really_work_on_the_samples(empty_win, qapp):
     done = []
     while ctrl._bubble.isVisible():
         step = ctrl._current_step()
+        index = ctrl._index
         if step.prepare is not None and (ctrl._missing or step.title in actions):
             step.prepare(win)                  # also selects the right panel
             assert _wait(qapp, lambda: step.requires(win) and win.paint.EZFIG_panel.selected_shape is not None
@@ -432,7 +433,10 @@ def test_stack_steps_really_work_on_the_samples(empty_win, qapp):
             z = T._panels(win, T._is_z_panel)[0]
             z.projection = "max"
             assert step.completion_check(win)
-        ctrl._bubble._btn_next.click()
+        # A slow action (CI) lets the tutorial's own auto-advance (1.2 s after a step is
+        # done) move on while we wait; clicking Next then would skip the following step.
+        if ctrl._index == index:
+            ctrl._bubble._btn_next.click()
         _process(3)
     assert sorted(done) == sorted(actions)
 
