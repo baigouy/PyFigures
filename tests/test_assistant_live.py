@@ -410,6 +410,13 @@ _needs_sidecar = pytest.mark.skipif(not __import__("pyfigures.assistant", fromli
                                     reason="qtpy_ai_sidecar not installed")
 
 
+def _notice_lines(panel):
+    """The chat's warnings, one per line: from 0.1.27 the sidecar shows them on one line and
+    gives each on its own line in the tooltip; before, one line each."""
+    panel = panel.widget() if hasattr(panel.widget(), "notice") else panel
+    return (panel.notice.toolTip() or panel.notice.text()).splitlines()
+
+
 @_needs_sidecar
 def test_chat_without_a_model_uses_lm_studio_when_it_serves_one(runtime, monkeypatch, tmp_path):
     """First use: 'local' mode runs only a model the chat manages itself, so
@@ -465,7 +472,7 @@ def test_chat_sidebar_docks_the_sidecar(qapp, gui, runtime, monkeypatch):
     assert g.open_chat_sidebar() is dock                      # a second click shows the same dock
     # always under the chat: PyFigures words the sidecar's notice for figures
     from pyfigures.mcp_control import MODEL_WARNING, REMOTE_MODEL_WARNING
-    assert config.notice == MODEL_WARNING and dock.notice.text().splitlines()[0].endswith(MODEL_WARNING)
+    assert config.notice == MODEL_WARNING and _notice_lines(dock)[0].endswith(MODEL_WARNING)
     # an online provider adds, explicitly, that text AND images leave the computer;
     # a local model never shows it
     assert config.remote_notice == REMOTE_MODEL_WARNING
@@ -478,7 +485,7 @@ def test_chat_sidebar_docks_the_sidecar(qapp, gui, runtime, monkeypatch):
     assert sidebar.notice.text().endswith(MODEL_WARNING)
     sidebar.replace_engine(dataclasses.replace(local, provider="openrouter", model="openrouter/free",
                                                base_url="https://openrouter.ai/api/v1"))
-    online = sidebar.notice.text().splitlines()
+    online = _notice_lines(sidebar)
     assert online[0].endswith(MODEL_WARNING) and len(online) == 2
     assert "openrouter.ai" in online[1] and "previews (images)" in online[1] and "outside this computer" in online[1]
     sidebar.replace_engine(local)
