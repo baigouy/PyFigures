@@ -305,7 +305,7 @@ def run_procedure_here(procedure_path: str, keep_going: bool = False) -> dict:
 
 @mcp.tool()
 def save_live_figure(path: str | None = None, overwrite: bool = False) -> dict:
-    """Save the live figure as a .pyf (what "save" means; export_figure makes pictures). Omit path for a timestamped file in saved_figures. Does not overwrite the original source. Recovery snapshots happen automatically; this operation is an explicit save. Existing files require overwrite=true."""
+    """Save the live figure as a .pyf (what "save" means; export_figure makes pictures). With path: Save As, the window then works on that file. Omit path for a timestamped backup copy in saved_figures; the window keeps its own file. Existing files require overwrite=true."""
     return call_live('save_copy', {'path': path, 'overwrite': overwrite})
 
 

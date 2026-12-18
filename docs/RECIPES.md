@@ -71,6 +71,7 @@ Command-line options:
 python -m pyfigures.recipe build fig1.yaml                 # build the .pyf
 python -m pyfigures.recipe build fig1.yaml --render png    # + export fig1.png next to it
 python -m pyfigures.recipe build fig1.yaml fig2.yaml fig3.yaml --render pdf
+python -m pyfigures.recipe build fig1.yaml --allow-scripts # a recipe with script: panels (§18)
 ```
 
 - `--render EXT` also exports each built figure (`png`, `tif`, `jpg`, `svg`,
@@ -180,7 +181,7 @@ created as needed. Forward slashes work on every OS.
 | `alt_text` | none | `auto` (drafted from the panels) or the alt text itself. |
 | `copy_style_from` | none | Another `.pyf` whose look (fonts, letters, scale bars, spacing, plots) is copied; `copy_style_aspects` limits what. |
 | `exports` | none | Files to write after building: `[pdf, png, svg, tif, jpg, latex, print, video, source_data, review, caption, ledger, colorblind, pptx, illustrator, vectorcraft, deckcraft]`. §20. |
-| `allow_scripts` | `false` | Must be `true` for `script:` panels (they run Python code). §18. |
+| `allow_scripts` | `false` | Must be `true` for `script:` panels (they run Python code); you are still asked before the code runs. §18. |
 | `checks` | none | Checks run after the build — `integrity`, `scale`, `text`, `scale_bars`, `labels`, `resolution`, `journal`; a failing one stops the build before the exports. §20. |
 | `consolidate` | `false` | `true`: copy every source file into `<figure>.files/` and link the figure to the copies; or a `.pyf` path to write that self-contained copy elsewhere. §20. |
 | `download_remote` | `false` | With `consolidate`: also save remote images (web links, OME-Zarr URLs, OMERO links) into the bundle instead of keeping their links. §20. |
@@ -941,8 +942,22 @@ rows:
 ```
 
 The script is stored in the `.pyf` and re-runs when the figure is opened.
-Without `allow_scripts: true` a recipe with a `script:` panel is refused — a
-recipe someone sends you should never run code without you saying so.
+Without `allow_scripts: true` a recipe with a `script:` panel is refused. With
+it, the recipe only *says* it needs code: a recipe someone sends you never runs
+code without **you** saying so. You are asked once, with the list of what would
+run (script panels, and `add_scripted_image` / `set_script` steps of its
+`procedure:`):
+
+- GUI (File > Build from recipe): **Run once**, **Always for this recipe** (not
+  asked again until the recipe changes), or Cancel (the default);
+- command line: `--allow-scripts`, or answer the question in a terminal (a
+  script or CI without `--allow-scripts` is refused);
+- MCP `build_figure_from_recipe`: the model asks you, then calls again with
+  `allow_scripts=true`.
+
+Row filters (`where:`) are comparisons only (`day == 14`, `` `cell type` in
+["a", "b"] ``, `area > 2 and genotype == "KO"`): a filter with a call or an
+attribute is refused, since pandas would run it as code.
 
 **`equation`** — LaTeX mathematics typeset as a vector panel (by Matplotlib's
 mathtext, a LaTeX maths subset: no TeX installation needed). Without `$…$` the

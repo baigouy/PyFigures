@@ -84,7 +84,8 @@ try:
 except ImportError:
     _df = _pd.read_csv(_spec['csv'], sep=None, engine='python', encoding='utf-8-sig')
 if _spec.get('where'):
-    _df = _df.query(_spec['where'], engine='python')     # only these rows ("only day 14")
+    from pyfigures.safe_where import ensure_where as _ensure_where   # a filter, never code
+    _df = _df.query(_ensure_where(_spec['where']), engine='python')     # only these rows ("only day 14")
 _kw = {{}}
 for _k in {MAPPINGS!r}:
     if _spec.get(_k):
@@ -225,6 +226,10 @@ def check(spec: dict) -> str | None:
     except Exception as e:
         return f'could not read the table ({type(e).__name__}: {e})'
     if spec.get('where'):
+        from pyfigures.safe_where import unsafe_reason as check_where
+        unsafe = check_where(spec['where'])
+        if unsafe:
+            return unsafe
         try:
             if df.query(str(spec['where']), engine='python').empty:
                 return f'no row where {spec["where"]}'
@@ -256,7 +261,8 @@ def dropped_rows(spec: dict) -> str | None:
     try:
         df = read_table(spec['csv'], spec.get('skip_rows'))
         if spec.get('where'):
-            df = df.query(str(spec['where']), engine='python')
+            from pyfigures.safe_where import ensure_where
+            df = df.query(ensure_where(str(spec['where'])), engine='python')
         used =[spec[k] for k in MAPPINGS if spec.get(k) and spec[k] in df.columns]
         if not used:
             return None

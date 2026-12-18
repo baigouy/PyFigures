@@ -107,11 +107,11 @@ def test_cli_continues_after_unexpected_error(proj, monkeypatch, capsys):
     real = recipe.build_figure_from_recipe
     calls = []
 
-    def flaky(rp):
+    def flaky(rp, **kw):          # the CLI passes allow_scripts (2026-12-18)
         calls.append(rp)
         if len(calls) == 1:
             raise KeyError("boom")
-        return real(rp)
+        return real(rp, **kw)
     monkeypatch.setattr(recipe, "build_figure_from_recipe", flaky)
     assert recipe.main(["build", good, good]) == 1
     assert len(calls) == 2 and "unexpected KeyError" in capsys.readouterr().err

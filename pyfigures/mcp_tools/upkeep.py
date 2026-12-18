@@ -25,6 +25,7 @@ from .core import (
     _load,
     _read_caption,
     _read_stats,
+    _current_stats,
     _save,
     _scalebar_info,
     _set_child_text,
@@ -459,7 +460,7 @@ def generate_alt_text(pyf_path: str, save: bool = False) -> str:
     if not os.path.isfile(pyf_path):
         return f"ERROR: no such .pyf file: {pyf_path}"
     _, root = _load(pyf_path)
-    stats = _read_stats(pyf_path)
+    stats = _current_stats(pyf_path)   # only plots still in the figure
     title, _cap = _read_caption(pyf_path)
     from .core import _is_empty_placeholder
     panels = []          # [letter, kind, base, labels, extras, count]

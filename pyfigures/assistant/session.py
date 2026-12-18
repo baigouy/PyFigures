@@ -736,6 +736,11 @@ class Session:
     def save_copy(self, arguments):
         from datetime import datetime
         destination = arguments.get('path')
+        # no path: a copy in the hidden saved_figures folder. The window stays on
+        # its own file, unsaved: it was rebound to the copy and marked clean, so
+        # the user's next Ctrl+S went to the hidden copy (review 2026-12-17).
+        # A path given is Save As, as in the GUI: the window then works on it.
+        save_as = bool(destination)
         if not destination:
             stem = Path(self.window.current_file or 'untitled').stem
             destination = STATE / 'saved_figures' / f'{stem}_{datetime.now():%Y%m%d_%H%M%S_%f}.pyf'
@@ -753,10 +758,12 @@ class Session:
             w._copy_sidecars(str(staged.with_suffix('')), str(destination.with_suffix('')))
         import xml.etree.ElementTree as ET
         ET.parse(destination)
-        w.current_file = str(destination)
-        w._mark_clean()
+        if save_as:
+            w.current_file = str(destination)
+            w._mark_clean()
         self.sync()
-        return {'saved_path': str(destination), 'saved': True, **self.snapshot()}
+        return {'saved_path': str(destination), 'saved': True, 'window_file': w.current_file,
+                **self.snapshot()}
 
     def restore_recovery(self, arguments):
         path = self.recovery.resolve(arguments['snapshot'])

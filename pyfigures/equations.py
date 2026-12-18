@@ -106,14 +106,19 @@ def _render_svg_latex(latex, out_path, font_size, color, preamble, font=None):
         with open(os.path.join(work, "eq.tex"), "w", encoding="utf-8") as f:
             f.write(doc)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        cmd = [tex, "-interaction=nonstopmode", "-halt-on-error"]
+        # -no-shell-escape: label maths never runs programs through \write18
+        cmd = [tex, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error"]
         if engine == "xelatex":
             cmd.append("-no-pdf")
         dvi = os.path.join(work, "eq.xdv" if engine == "xelatex" else "eq.dvi")
         rounds = 4                     # LaTeX stops at the first missing package
         for attempt in range(rounds):
-            r = subprocess.run(cmd + ["eq.tex"], cwd=work, capture_output=True, text=True,
-                               timeout=600, creationflags=flags)
+            try:
+                r = subprocess.run(cmd + ["eq.tex"], cwd=work, capture_output=True, text=True,
+                                   timeout=600, creationflags=flags)
+            except subprocess.TimeoutExpired:
+                raise ValueError("LaTeX took more than 10 minutes on this equation and was "
+                                 "stopped") from None
             log = ""
             if os.path.isfile(os.path.join(work, "eq.log")):
                 with open(os.path.join(work, "eq.log"), encoding="utf-8", errors="replace") as f:

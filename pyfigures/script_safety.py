@@ -32,10 +32,26 @@ _RISKY_CALLS = {
     "urllib.request.urlopen": "reads from the internet", "requests.get": "reads from the internet",
     "requests.post": "sends data over the internet", "socket.socket": "opens a network connection",
     "ctypes.CDLL": "loads a native library", "ctypes.windll": "calls Windows directly",
+    "os.startfile": "opens a file or program", "os.execv": "replaces itself with a program",
+    "os.execl": "replaces itself with a program", "os.spawnv": "starts a program",
+    "os.spawnl": "starts a program", "os.makedirs": "creates folders", "os.mkdir": "creates a folder",
+    "shutil.copy2": "copies files", "io.open": "opens a file", "importlib.import_module": "imports a module by name",
+    "getattr": "reaches a function by its name (can hide what it calls)",
+    "setattr": "changes an object by name", "globals": "reaches the program's own names",
+    "webbrowser.open": "opens a web page", "multiprocessing.Process": "starts a process",
 }
 _RISKY_MODULES = {"subprocess": "starts programs", "socket": "network", "ctypes": "native code",
                   "requests": "internet", "urllib": "internet", "http": "internet", "ftplib": "internet",
-                  "smtplib": "sends e-mail", "winreg": "the Windows registry", "pickle": "can run code when loading"}
+                  "smtplib": "sends e-mail", "winreg": "the Windows registry", "pickle": "can run code when loading",
+                  "os": "files, folders and programs", "shutil": "copies, moves and deletes files",
+                  "importlib": "imports modules by name", "builtins": "Python's own functions",
+                  "multiprocessing": "starts processes", "webbrowser": "opens web pages",
+                  "marshal": "can run code when loading", "shelve": "can run code when loading"}
+
+# what PyFigures can and cannot tell (review 2026-12-17: the scan was easy to get around
+# and its silence read as "safe")
+LIMITS = ("PyFigures looked for common risky calls; it cannot prove a script is safe. "
+          "Python can always hide what it does.")
 
 
 def _dotted(node) -> str:
@@ -82,6 +98,24 @@ def review(code: str) -> dict:
         text = lines[node.lineno - 1].strip() if 0 < node.lineno <= len(lines) else ""
         risky.append((node.lineno, what, text[:120]))
 
+    # names bound by imports: 'import os as o' -> o = os; 'from os import system as s'
+    # -> s = os.system. Calls are matched by what they really are: o.system() and s()
+    # were not recognised (review 2026-12-17)
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                aliases[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for a in node.names:
+                if a.name != "*":
+                    aliases[a.asname or a.name] = f"{node.module}.{a.name}"
+
+    def resolved(dotted):
+        head, _, rest = dotted.partition(".")
+        base = aliases.get(head, head)
+        return f"{base}.{rest}" if rest else base
+
     sets_image = False
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -91,7 +125,7 @@ def review(code: str) -> dict:
                 if top in _RISKY_MODULES:
                     note(node, f"imports {top} ({_RISKY_MODULES[top]})")
         elif isinstance(node, ast.Call):
-            name = _dotted(node.func)
+            name = resolved(_dotted(node.func))
             if name in _RISKY_CALLS:
                 note(node, _RISKY_CALLS[name])
             elif name == "open" and _opens_for_writing(node):
@@ -126,6 +160,9 @@ def warning_text(path: str, info: dict) -> str:
         out += [f"  line {n}: {what}  ({text})" for n, what, text in info["risky"][:12]]
         if len(info["risky"]) > 12:
             out.append(f"  ... and {len(info['risky']) - 12} more")
+    else:
+        out.append("Nothing obvious found.")
+    out.append(LIMITS)
     if not info["sets_image"]:
         out.append("It never sets self.img (the panel's picture: self.img = fig): the panel "
                    "would stay empty.")

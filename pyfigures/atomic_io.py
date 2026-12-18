@@ -21,6 +21,28 @@ _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
+def _read_umask() -> int:
+    mask = os.umask(0)       # the only way to read it; set back at once (import time)
+    os.umask(mask)
+    return mask
+
+
+_UMASK = _read_umask() if os.name == "posix" else 0
+
+
+def _mode_for(path: str) -> int | None:
+    """The permissions the saved file should have (POSIX): those of the file it
+    replaces, else what open() would give a new file. mkstemp makes the temporary
+    file 0600 and os.replace kept it: every saved figure became private to its
+    owner, unreadable by the lab sharing the folder (review 2026-12-17)."""
+    if os.name != "posix":
+        return None
+    try:
+        return os.stat(path).st_mode & 0o7777
+    except OSError:
+        return 0o666 & ~_UMASK
+
+
 def _lock_for(path: str) -> threading.Lock:
     """One lock per destination: two threads saving the same file take turns."""
     key = os.path.normcase(os.path.abspath(path))
@@ -56,20 +78,20 @@ def write_atomic(path, data, *, encoding: str = "utf-8", fsync: bool = False,
     if make_dirs:
         os.makedirs(folder, exist_ok=True)
     with _lock_for(path):
+        # str written as its bytes (no newline translation, as before)
+        payload = data.encode(encoding) if isinstance(data, str) else data
         fd, tmp = tempfile.mkstemp(prefix=f".~{base}.", suffix=".tmp", dir=folder)
         try:
-            if isinstance(data, str):
-                with os.fdopen(fd, "w", encoding=encoding, newline="") as f:
-                    f.write(data)
-                    if fsync:
-                        f.flush()
-                        os.fsync(f.fileno())
-            else:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    if fsync:
-                        f.flush()
-                        os.fsync(f.fileno())
+            # the descriptor is owned by the file object at once: nothing can fail
+            # in between and leave it open (the temporary file then stayed behind)
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+                if fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
+            mode = _mode_for(path)
+            if mode is not None:
+                os.chmod(tmp, mode)
             replace_with_retry(tmp, path)
         finally:
             if os.path.exists(tmp):

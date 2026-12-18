@@ -834,7 +834,13 @@ def write_pptx(scene, out_path):
                 _pptx_path(target, it, emu, RGBColor, Pt)
             else:
                 _pptx_text(target, it, emu, RGBColor, Pt, MSO_AUTO_SIZE)
-    prs.save(out_path)
+    # built in memory, then written atomically: a failure mid-write (the .pptx open
+    # in PowerPoint, a full disk) left a truncated file over the previous export
+    import io
+    from pyfigures.atomic_io import write_atomic
+    buf = io.BytesIO()
+    prs.save(buf)
+    write_atomic(out_path, buf.getvalue())
     return out_path
 
 
@@ -1069,9 +1075,10 @@ def write_jsx(scene, out_path):
                     _r(it["size"]), json.dumps(list(it["color"])), json.dumps(_ps_names(it)),
                     _r(it["rotation"]) if abs(it["rotation"]) > 0.01 else 0))
     lines.append("})();")
-    # a BOM makes ExtendScript read the file as UTF-8 (µ, ±, Greek letters)
-    with open(out_path, "w", encoding="utf-8-sig", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+    # a BOM makes ExtendScript read the file as UTF-8 (µ, ±, Greek letters);
+    # atomic: an interrupted write left a truncated script over the previous export
+    from pyfigures.atomic_io import write_atomic
+    write_atomic(out_path, "\n".join(lines) + "\n", encoding="utf-8-sig")
     return out_path, assets_dir
 
 
@@ -1215,8 +1222,8 @@ def write_vectorcraft(scene, out_path, title=None):
         generator = "PyFigures"
     doc = vectorcraft_document(scene, title or os.path.splitext(os.path.basename(out_path))[0],
                                generator)
-    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(doc, f, ensure_ascii=False)
+    from pyfigures.atomic_io import write_atomic
+    write_atomic(out_path, json.dumps(doc, ensure_ascii=False))
     return out_path
 
 

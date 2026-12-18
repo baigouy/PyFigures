@@ -138,6 +138,11 @@ def get_xml(pyf_path: str) -> str:
     Use this to inspect the full serialized structure or to prepare a complex
     edit that will be written back with write_xml().
     """
+    # only documents: any text file the user can read went back to the client
+    try:
+        ET.parse(pyf_path)
+    except (ET.ParseError, OSError) as e:
+        return f"ERROR: {pyf_path} is not a PyFigures document (XML): {e}"
     return Path(pyf_path).read_text(encoding="utf-8")
 
 
@@ -153,12 +158,17 @@ def write_xml(pyf_path: str, xml_content: str) -> str:
     except ET.ParseError as e:
         return f"ERROR: XML is not well-formed — {e}.  File not written."
     # any well-formed XML ('<root/>') used to replace the whole figure
+    # an existing file that is not XML (a script, notes, a table) was replaced too,
+    # as was any new path whatever its type (review 2026-12-17)
     expected = "list"
     if os.path.isfile(pyf_path):
         try:
             expected = ET.parse(pyf_path).getroot().tag
         except ET.ParseError:
-            pass
+            return (f"ERROR: {pyf_path} is not a PyFigures document (not XML); it was not "
+                    f"replaced. File not written.")
+    elif not pyf_path.lower().endswith(".pyf"):
+        return "ERROR: a new figure must be a .pyf file. File not written."
     if new_root.tag != expected:
         return (f"ERROR: this is not a PyFigures figure: the root element is <{new_root.tag}>, "
                 f"a .pyf has <{expected}>. File not written.")
@@ -836,15 +846,24 @@ def update_latex_panels(pyf_path: str, force: bool = False) -> str:
         if not os.path.isfile(src):
             failed.append({"panel": fn, "error": f".tex not found: {src}"})
             continue
+        # the compiled PDF is moved aside, not deleted: when LaTeX then failed (a
+        # missing package, no LaTeX installed) the panel lost its picture
+        # (review 2026-12-17); it comes back unless the new one was made
+        kept = None
         try:
             part = LD.part_of(fn)
             new = LD.document_pdf_path(pyf_path, src, part)
             if os.path.isfile(new):
-                os.remove(new)
+                kept = new + ".previous"
+                os.replace(new, kept)
             new = LD.make_document_panel(pyf_path, src, part)
-        except (OSError, ValueError) as e:
-            failed.append({"panel": fn, "error": str(e)})
+        except Exception as e:          # OSError, ValueError, a LaTeX timeout...
+            if kept and os.path.isfile(kept):
+                os.replace(kept, kept[:-len(".previous")])
+            failed.append({"panel": fn, "error": str(e) or type(e).__name__})
             continue
+        if kept and os.path.isfile(kept):
+            os.remove(kept)
         from .core import _set_child_text
         _set_child_text(img, "filename", _encode_str(new))
         updated.append({"tex": src, "panel": new})
@@ -896,6 +915,9 @@ def remove_image(pyf_path: str, group_path: list[int], image_index: int) -> str:
         return f"ERROR: image_index {image_index} out of range ({len(imgs)} images)."
     container.remove(imgs[image_index])
     _save(tree, pyf_path, recompute=True)
+    # a removed data plot leaves the statistics record (the Methods text kept its test)
+    from .core import _prune_stats
+    _prune_stats(pyf_path, root)
     loc = "canvas" if not group_path else f"group {group_path}"
     return f"Removed image {image_index} from {loc}."
 

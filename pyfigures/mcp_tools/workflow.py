@@ -1198,7 +1198,8 @@ def recipe_reference() -> str:
 
 
 @mcp.tool()
-def build_figure_from_recipe(recipe_path: str, recipe_text: str | dict | None = None) -> str:
+def build_figure_from_recipe(recipe_path: str, recipe_text: str | dict | None = None,
+                             allow_scripts: bool = False) -> str:
     """Build a figure from a declarative **recipe** (YAML or JSON) — the
     reproducible, git-diffable description of a figure. Often the simplest way
     to make a whole figure: call recipe_reference() FIRST for every accepted
@@ -1249,6 +1250,10 @@ def build_figure_from_recipe(recipe_path: str, recipe_text: str | dict | None = 
     template, warnings, summary},
     or an ERROR string (missing file, unknown key,
     invalid value) — nothing is half-built silently.
+
+    *allow_scripts*: a recipe with Python code (``script`` panels, code steps of its
+    ``procedure``) is refused until the user says yes: ask them, then call again
+    with allow_scripts=true.
     """
     from ..recipe import (build_figure_from_recipe as _build, RecipeError, save_recipe_text,
                           recipe_zooms, zoom_size_changes)
@@ -1259,7 +1264,7 @@ def build_figure_from_recipe(recipe_path: str, recipe_text: str | dict | None = 
         if recipe_text:
             before = recipe_zooms(recipe_path)
             recipe_path = save_recipe_text(recipe_text, recipe_path)
-        res = _build(recipe_path)
+        res = _build(recipe_path, allow_scripts=bool(allow_scripts))
         if before:
             res["warnings"] = zoom_size_changes(before, res.get("zoom_insets") or []) \
                 + list(res.get("warnings") or [])
@@ -1418,7 +1423,11 @@ def run_procedure(procedure_path: str, figure_path: str, output_path: str = "",
                                          stop_on_error=not keep_going)
     except (OSError, ValueError, RuntimeError) as e:
         return f"ERROR: {e}"
-    text = f"{result['done']} of {result['total']} step(s) done; saved to {result['output']}."
+    if result.get("saved", True):
+        text = f"{result['done']} of {result['total']} step(s) done; saved to {result['output']}."
+    else:
+        text = (f"ERROR: stopped after {result['done']} of {result['total']} step(s); nothing was "
+                f"saved, {figure_path} is unchanged (keep_going=True runs the other steps and saves).")
     if result["failed"]:
         text += " Failed: " + "; ".join(f"step {n}: {err}" for n, err in result["failed"])
     return text

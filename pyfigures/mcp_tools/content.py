@@ -498,6 +498,10 @@ def _plot_where(csv_abs: str, where, skip_rows=None) -> tuple[str | None, str]:
     if where in (None, "", 0, False):
         return None, ""
     where = str(where).strip()
+    from pyfigures.safe_where import unsafe_reason as check_where
+    unsafe = check_where(where)           # pandas' query also runs calls and attributes
+    if unsafe:
+        return None, unsafe
     try:
         from staplot.api import read_table, select_columns
         select_columns(read_table(csv_abs, skip_rows), None, where)
@@ -1666,8 +1670,12 @@ def data_plot_code(pyf_path: str, group_path: list[int], image_index: int, out_p
     if out_path:
         if not out_path.lower().endswith(".py"):
             return "ERROR: out_path must end in .py"
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(code)
+        # any existing .py anywhere was overwritten (review 2026-12-17): someone's code
+        if os.path.exists(out_path):
+            return (f"ERROR: {out_path} already exists; nothing was written. Choose a new file "
+                    f"name (or delete that file first if it really should be replaced).")
+        from pyfigures.atomic_io import write_atomic
+        write_atomic(out_path, code)
         return f"Saved to {out_path}.\n\n{code}"
     return code
 
@@ -1949,6 +1957,10 @@ def summarize_table(csv_path: str, value: str | None = None, by: list[str] | str
     def col(name):
         return low.get(str(name).strip().lower())
     if where:
+        from pyfigures.safe_where import unsafe_reason as check_where
+        unsafe = check_where(where)
+        if unsafe:
+            return f"ERROR: {unsafe}; nothing was changed."
         try:
             df = df.query(str(where), engine="python")
         except Exception as e:
@@ -2651,6 +2663,7 @@ def edit_data_plot(
         if note:
             font_note.append(note)
     _save(tree, pyf_path, recompute=True)
+    _update_plot_stats(pyf_path, spec, new, facets, layout)
     changed = font_note + [f"{k} {spec.get(k)!r} -> {new.get(k)!r}" for k in
                ("kind", "error", "annotate_stats", "only_significant", "stats_mode", "title", "ylabel", "xlabel", "csv",
                 "columns", "where", "skip_rows") + _FACET_KEYS
@@ -3553,6 +3566,34 @@ def _lut_name(c) -> str:
         return {(1, 0, 0): "red", (0, 1, 0): "green", (0, 0, 1): "blue", (1, 0, 1): "magenta",
                 (0, 1, 1): "cyan", (1, 1, 0): "yellow", (1, 1, 1): "gray"}.get(rgb, str(c))
     return str(c).lower()
+
+
+_STATS_FIELDS = ("csv", "kind", "annotate_stats", "only_significant", "stats_mode",
+                 "columns", "where", "skip_rows", "subject") + tuple(_FACET_KEYS)
+
+
+def _update_plot_stats(pyf_path, old: dict, new: dict, facets: dict, layout: dict):
+    """edit_data_plot: the statistics record follows the plot (another kind, table,
+    test mode, stats off). Only add_data_plot wrote it, so the Methods text kept
+    the test of the plot as first made (review 2026-12-17)."""
+    from .core import _read_stats, _replace_plot_stats, _plot_stats_key
+    if all(old.get(k) == new.get(k) for k in _STATS_FIELDS) \
+            and old.get("control") == layout.get("control"):
+        return
+    before = _plot_stats_key(old.get("csv"), old.get("kind"))
+    label = next((e.get("panel_label") for e in _read_stats(pyf_path)
+                  if e.get("source") == "data_plot"
+                  and _plot_stats_key(e.get("csv"), e.get("kind")) == before), None)
+    entry = None
+    if new.get("annotate_stats", True) is not False:
+        try:
+            entry, _note, _warnings = data_plot_stats_entry(
+                new["csv"], new["kind"], new.get("only_significant", True), new.get("stats_mode") or "auto",
+                label, **_sel(new), facet=facets.get("facet"), facet_row=facets.get("facet_row"),
+                control=layout.get("control"))
+        except Exception:
+            entry = None
+    _replace_plot_stats(pyf_path, old.get("csv"), old.get("kind"), entry)
 
 
 def _decode_text(value) -> str:

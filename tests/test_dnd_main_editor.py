@@ -268,6 +268,7 @@ def test_a_broken_or_huge_python_file_is_refused_without_running(tmp_path):
     assert S.read_script(str(tmp_path / "big.py"))[0] is None
     info = S.review("import subprocess\nimport shutil\nshutil.rmtree('C:/x')\n")
     assert [w for _n, w, _t in info["risky"]] == ["imports subprocess (starts programs)",
+                                                   "imports shutil (copies, moves and deletes files)",
                                                    "deletes a folder and everything in it"]
     assert not info["sets_image"] and "never sets self.img" in S.warning_text("a.py", info)
 

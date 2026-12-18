@@ -2958,8 +2958,69 @@ def _read_stats(pyf_path: str) -> list:
 def _append_stats_entry(pyf_path: str, entry: dict):
     entries = _read_stats(pyf_path)
     entries.append(entry)
+    _write_stats(pyf_path, entries)
+
+
+def _write_stats(pyf_path: str, entries: list):
     _atomic_write_text(_stats_sidecar_path(pyf_path),
                        json.dumps(entries, ensure_ascii=False, indent=2))
+
+
+def _plot_stats_key(csv, kind) -> tuple:
+    return (os.path.normcase(os.path.abspath(str(csv or ""))), str(kind or ""))
+
+
+def _figure_plot_keys(root) -> set:
+    """(table, kind) of every data-plot panel of the figure (insets included)."""
+    from pyfigures.assistant.plot_info import parse_data_plot
+    keys = set()
+    for img in root.iter("Image2D"):
+        script = _decode(_child_text(img, "custom_loading_script"))
+        if script in (None, "", "None"):
+            continue
+        try:
+            spec = parse_data_plot(str(script))
+        except Exception:
+            spec = None
+        if spec and spec.get("csv"):
+            keys.add(_plot_stats_key(spec["csv"], spec.get("kind")))
+    return keys
+
+
+def _current_stats(pyf_path: str, root=None) -> list:
+    """The statistics record of the plots the figure still has: an entry of a data
+    plot since removed, or edited to another table or kind, is left out (the Methods
+    text named tests no longer in the figure, review 2026-12-17). Brackets kept."""
+    entries = _read_stats(pyf_path)
+    if not entries:
+        return entries
+    if root is None:
+        try:
+            root = ET.parse(pyf_path).getroot()
+        except (ET.ParseError, OSError):
+            return entries
+    keys = _figure_plot_keys(root)
+    return [e for e in entries if e.get("source") != "data_plot"
+            or _plot_stats_key(e.get("csv"), e.get("kind")) in keys]
+
+
+def _prune_stats(pyf_path: str, root=None):
+    """Drop the record's entries of data plots the figure no longer has."""
+    entries = _read_stats(pyf_path)
+    kept = _current_stats(pyf_path, root)
+    if len(kept) != len(entries):
+        _write_stats(pyf_path, kept)
+
+
+def _replace_plot_stats(pyf_path: str, old_csv, old_kind, entry: dict | None):
+    """A data plot was edited: its entry (by its former table and kind) gives way to
+    *entry* (None when it no longer has statistics)."""
+    old = _plot_stats_key(old_csv, old_kind)
+    entries = [e for e in _read_stats(pyf_path) if e.get("source") != "data_plot"
+               or _plot_stats_key(e.get("csv"), e.get("kind")) != old]
+    if entry:
+        entries.append(entry)
+    _write_stats(pyf_path, entries)
 
 
 def _clear_derived_sidecars(pyf_path: str) -> list[str]:

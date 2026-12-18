@@ -64,6 +64,9 @@ self.img = fig
 
 def read_table(spec: dict):
     """The rows of the table the panel shows (before a summary)."""
+    from pyfigures.safe_where import ensure_where
+    if spec.get('where'):
+        ensure_where(spec['where'])          # a filter, never code (pandas' query runs calls)
     try:
         from staplot.api import read_table as staplot_read, select_columns
     except ImportError:

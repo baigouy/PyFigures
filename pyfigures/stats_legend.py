@@ -24,7 +24,14 @@ def _p(p) -> str:
         return "p = n/a"
     if p < 0.0001:
         return "p < 0.0001"
-    return f"p = {p:.2g}" if p < 0.01 else f"p = {p:.2f}".rstrip("0").rstrip(".")
+    text = f"{p:.2g}" if p < 0.01 else f"{p:.2f}".rstrip("0").rstrip(".")
+    # never rounded up onto a star's threshold: p = 0.0496 read "p = 0.05" beside a
+    # star and the key "*p < 0.05" (review 2026-12-17); more digits until it is below
+    for digits in (3, 4, 5):
+        if not any(p < t <= float(text) for t in (0.05, 0.01, 0.001)):
+            break
+        text = f"{p:.{digits}g}"
+    return f"p = {text}"
 
 
 def _test_name(test: str) -> str:

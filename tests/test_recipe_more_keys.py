@@ -96,7 +96,7 @@ def built(tmp_path_factory, qapp):
     d = tmp_path_factory.mktemp("recipe_more")
     _write_data(d)
     (d / "r.yaml").write_text(RECIPE, encoding="utf-8")
-    res = build_figure_from_recipe(str(d / "r.yaml"))
+    res = build_figure_from_recipe(str(d / "r.yaml"), allow_scripts=True)   # its script panel: the test allows it (the recipe alone no longer can)
     return res, d
 
 

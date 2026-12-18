@@ -769,7 +769,7 @@ def http_status() -> dict:
     """{running, pid, host, port, url, started}; a stale record is removed."""
     st = _read_state()
     pid = st.get("pid")
-    if pid and _pid_alive(pid):
+    if pid and _pid_alive(pid) and _is_our_server(pid, st):
         st["running"] = True
         st["listening"] = _port_open(st.get("host", "127.0.0.1"), st.get("port", DEFAULT_PORT))
         return st
@@ -779,6 +779,33 @@ def http_status() -> dict:
         except OSError:
             pass
     return {"running": False}
+
+
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def _process_identity(pid: int) -> dict:
+    """What tells this process from another that later got the same PID (psutil)."""
+    try:
+        import psutil
+        p = psutil.Process(pid)
+        return {"create_time": p.create_time(), "cmdline": " ".join(p.cmdline())}
+    except Exception:
+        return {}
+
+
+def _is_our_server(pid: int, st: dict) -> bool:
+    """The recorded PID is still the server PyFigures started: same start time, and
+    its command line names the MCP server. After a reboot or a PID reused by another
+    program, stop_http killed that program and every process it started (review
+    2026-12-17). An old record without identity is checked by command line only."""
+    now = _process_identity(pid)
+    if not now:
+        return True                       # no psutil: as before
+    if st.get("create_time") is not None and abs(now["create_time"] - st["create_time"]) > 1:
+        return False
+    cmd = now.get("cmdline", "")
+    return "pyfigures.mcp_server" in cmd or "--mcp-server" in cmd
 
 
 def kill_tree(pid: int, timeout: float = 10) -> None:
@@ -814,8 +841,14 @@ def kill_tree(pid: int, timeout: float = 10) -> None:
 
 
 def start_http(port: int = DEFAULT_PORT, host: str = "127.0.0.1", python: str | None = None,
-               wait: float = 60, log_path: str | None = None) -> str:
-    """Run the server over HTTP in the background (until stop_http)."""
+               wait: float = 60, log_path: str | None = None, allow_remote: bool = False) -> str:
+    """Run the server over HTTP in the background (until stop_http). Only on this
+    computer (127.0.0.1 / localhost / ::1) unless *allow_remote*: the server has no
+    login, and its tools read and write files."""
+    if str(host).strip("[]").lower() not in LOOPBACK and not allow_remote:
+        return (f"ERROR: {host} would let other computers use PyFigures' tools (no login, they "
+                f"read and write files): the server listens on this computer only. Pass "
+                f"allow_remote (command line: --allow-remote) only on a network you trust.")
     st = http_status()
     if st["running"]:
         return f"The PyFigures MCP server is already running at {st['url']} (pid {st['pid']})."
@@ -824,7 +857,8 @@ def start_http(port: int = DEFAULT_PORT, host: str = "127.0.0.1", python: str | 
     os.makedirs(os.path.dirname(state_path()), exist_ok=True)
     log_path = log_path or os.path.join(os.path.dirname(state_path()), "mcp_http.log")
     cmd = [python or sys.executable, "-m", "pyfigures.mcp_server",
-           "--transport", "http", "--host", host, "--port", str(port)]
+           "--transport", "http", "--host", host, "--port", str(port)] \
+        + (["--allow-remote"] if allow_remote else [])
     env = dict(os.environ)
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env["PYTHONPATH"] = os.pathsep.join(p for p in [pkg_root, env.get("PYTHONPATH", "")] if p)
@@ -842,9 +876,11 @@ def start_http(port: int = DEFAULT_PORT, host: str = "127.0.0.1", python: str | 
     url = f"http://{host}:{port}/mcp"
     state = {"pid": proc.pid, "host": host, "port": port, "url": url,
              "started": datetime.datetime.now().isoformat(timespec="seconds"),
-             "log": log_path}
-    with open(state_path(), "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=1)
+             "log": log_path,
+             # what stop_http checks before killing anything (a PID can be reused)
+             "create_time": _process_identity(proc.pid).get("create_time")}
+    from pyfigures.atomic_io import write_atomic
+    write_atomic(state_path(), json.dumps(state, indent=1))
     end = time.time() + wait
     while time.time() < end:
         if proc.poll() is not None:
@@ -910,6 +946,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("start", help="run the HTTP server in the background")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--allow-remote", action="store_true",
+                   help="listen on a host other computers can reach (no login: trusted networks only)")
     sub.add_parser("stop", help="stop the HTTP server and its processes")
     for name in ("register", "unregister"):
         p = sub.add_parser(name, help=f"{name} the server with an MCP client")
@@ -919,7 +957,7 @@ def main(argv=None) -> int:
                    help="http: everything to paste for the HTTP server, client by client")
     a = ap.parse_args(argv)
     if a.cmd == "start":
-        res = start_http(a.port, a.host)
+        res = start_http(a.port, a.host, allow_remote=a.allow_remote)
         if http_status()["running"]:
             res += "\n\nWhat to paste into a client to use it:\n" + http_snippets_text()
     elif a.cmd == "stop":

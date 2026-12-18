@@ -16,9 +16,17 @@ class NativeGUI:
         self.requests={}
     @property
     def window(self): return self.session.window
+    # never seen or driven by the model: the chat sidebar, the web-chat dock (its page holds
+    # the person's chat session) and any widget marked private, e.g. a sign-in or key
+    # dialog: setProperty('pyfigures_private', True). Only the sidebar was hidden (review
+    # 2026-12-17)
+    PRIVATE_NAMES=('qtpy_ai_sidecar','web_chat_dock')
     def excluded(self,obj):
         while obj is not None:
-            if obj.objectName()=='qtpy_ai_sidecar': return True
+            if obj.objectName() in self.PRIVATE_NAMES: return True
+            try:
+                if obj.property('pyfigures_private'): return True
+            except (AttributeError,RuntimeError): pass
             obj=obj.parent()
         return False
     def register(self,obj):

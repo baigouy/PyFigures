@@ -206,10 +206,16 @@ def compile_text(text: str, out_pdf: str, src_dir: str, name: str = "the LaTeX c
         rounds = 6                     # LaTeX stops at the first missing package
         for attempt in range(rounds):
             # run in the document's folder: its relative paths (images, \input) resolve there
-            r = subprocess.run([pdflatex, "-interaction=nonstopmode", "-halt-on-error",
-                                f"-output-directory={work}", job],
-                               cwd=src_dir, capture_output=True, text=True, timeout=600,
-                               creationflags=flags)
+            # -no-shell-escape: a document (or a recipe's tex:) from someone else can
+            # never run programs through \write18, whatever the TeX installation allows
+            try:
+                r = subprocess.run([pdflatex, "-no-shell-escape", "-interaction=nonstopmode",
+                                    "-halt-on-error", f"-output-directory={work}", job],
+                                   cwd=src_dir, capture_output=True, text=True, timeout=600,
+                                   creationflags=flags)
+            except subprocess.TimeoutExpired:
+                raise ValueError("LaTeX took more than 10 minutes on this document and was "
+                                 "stopped") from None
             log = ""
             if os.path.isfile(os.path.join(work, "panel.log")):
                 with open(os.path.join(work, "panel.log"), encoding="utf-8", errors="replace") as f:

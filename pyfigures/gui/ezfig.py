@@ -136,6 +136,7 @@ from batoolset.lists.tools import is_iterable, move_right, move_left, swap_items
 from batoolset.GUI.customdialog import CustomDialog
 from batoolset.drawings.shapes.group import Group, set_to_size, get_parent_of_obj, set_to_width
 import sys
+import math
 import numpy as np
 import traceback
 import copy # used to clone class instances
@@ -943,11 +944,11 @@ class MyWidget(QWidget):
 
 
 
-                    # try:
-                    painter.drawText(int(text_x), int(text_y), text)
-                    # except:
-                    #     print('failed text', text)
-                    #     traceback.print_exc()
+                    # a NaN/inf size (an emptied nested row, a division by zero in a
+                    # layout) raised "cannot convert float NaN to integer" here, on
+                    # every repaint (user TODO): no text then, the frame is still drawn
+                    if math.isfinite(text_x) and math.isfinite(text_y):
+                        painter.drawText(int(text_x), int(text_y), text)
 
                 # yellow dashes alternating with black: a plain yellow frame vanished
                 # on yellow images (user, 2026-11-17)
@@ -1071,6 +1072,12 @@ class MyWidget(QWidget):
                 painter = CroppingPainter(generator)
             else:
                 painter = QPainter(generator)
+                if not painter.isActive():
+                    # QPdfWriter could not open the file (a PDF open in Acrobat on
+                    # Windows, a read-only folder): nothing would be written
+                    QApplication.restoreOverrideCursor()
+                    raise OSError(f'could not write {path} (is it open in another program, '
+                                  f'or its folder missing or read-only?)')
             painter.translate(-bounds.x(), -bounds.y())
 
             # print(generator.title(), generator.heightMM(), generator.height(), generator.widthMM(),
@@ -1095,6 +1102,12 @@ class MyWidget(QWidget):
             image = QImage(
                 QSize(int(round((img_bounds.width() * scaling_factor_dpi))), int(round((img_bounds.height() * scaling_factor_dpi)))),
                 QImage.Format_RGBA8888)  # minor change to support alpha # QImage.Format_RGB32)
+            if image.isNull():
+                # Qt could not allocate it (too many pixels at this dpi): painting
+                # on it did nothing and save() wrote nothing, reported as exported
+                QApplication.restoreOverrideCursor()
+                raise OSError(f'the image would be {image.width()} x {image.height()} pixels at {dpi} dpi, '
+                              f'more than can be made: export at a lower dpi')
             # print('size at dpi',QSize(img_bounds.width() * scaling_factor_dpi, img_bounds.height()* scaling_factor_dpi))
             # QSize(self.cm_to_inch(0.02646 * img_bounds.width())
             # self.cm_to_inch(0.02646 * img_bounds.height())
@@ -1170,7 +1183,12 @@ class MyWidget(QWidget):
                 image.setDotsPerMeterY(dots_per_meter)
                 # Try Qt-native save first (TIF needs Qt's qtiff plugin, shipped in the PyQt6-Qt6 wheel).
                 # Fall back to tifffile for TIF/TIFF if the Qt plugin is unavailable.
-                if not image.save(path) and filetype.lower() in {'.tif', '.tiff'}:
+                # A failed write (file locked or open elsewhere, missing folder, unknown
+                # extension) was silent and counted as an export (review 2026-12-17).
+                if not image.save(path):
+                    if filetype.lower() not in {'.tif', '.tiff'}:
+                        raise OSError(f'could not write {path} (is it open in another program, '
+                                      f'or its folder missing or read-only?)')
                     try:
                         import tifffile
                         import numpy as np
@@ -1180,8 +1198,9 @@ class MyWidget(QWidget):
                         arr = np.frombuffer(ptr, dtype=np.uint8).reshape(
                             image.height(), image.width(), 4)
                         tifffile.imwrite(path, arr, resolution=(dpi, dpi), resolutionunit='INCH')
-                    except Exception:
+                    except Exception as e:
                         traceback.print_exc()
+                        raise OSError(f'could not write {path}: {e}') from e
         finally:
             for img in fig_images:
                 img.exit_export_mode()
@@ -1738,48 +1757,8 @@ class MyWidget(QWidget):
     #     print('append called with', item1, item2)
 
     def extend(self, item1, item2):
-        # print('extend called with', item1, item2)
-
-        # if isinstance(self.selected_shape, Group) or isinstance(self.selected_shape, Image2D):
-        # print('====dragged object is a group -−> offer swap with another group or add to another group')
-        # print('group of sel', top_parent_of_sel, 'group of dest', top_parent_of_drop_target)
-
-        # will only work for group (and not image2D or alike) otherwise will need to create a shape -−> MEGA TODO
-        source_top = self.get_top_parent_of_shape(item1)
-        item2.extend(item1)
-
-        # we remove the drawn shape from all
-        # that is working --> the hard stuff is that I need to remove properly the stuff from parent except there and also from main list
-        try:
-            self.shapes_to_draw.remove(item1)
-        except Exception:
-            pass
-        # remove selected shape from all but the drop target
-        if True:
-            for shape in self.shapes_to_draw:
-                try:
-                    if shape == item1:
-                        continue
-                    if shape == item2:
-                        continue
-                    shape.remove(item1)
-                    # TODO --> update shape
-                    shape.update()
-                except Exception:
-                    pass
-        self.selected_shape = None  # reset sel
-
-        item2.update()
-        self.force_update_size_of_parent.emit(item2)
-        self._refit_row_left(source_top, item1, item2)
-        self.update_letters_required.emit()
-        self.update_text_rows.emit()
-        self.undo_redo_save_required.emit()
-
-
-
-        self.update()
-        self.update_size()
+        """Join this row panel by panel: item1's panels go into item2."""
+        return self._join(item1, item2, 'extend')
 
     def _refit_row_left(self, source_top, moved, target):
         """The row a panel was dragged out of keeps the figure width: it was
@@ -1815,6 +1794,55 @@ class MyWidget(QWidget):
                     return s
                 stack.extend(content)
         return None
+
+    def _holds(self, outer, shape):
+        """True when *shape* is *outer* or somewhere inside it (by identity)."""
+        stack = [outer]
+        while stack:
+            s = stack.pop()
+            if s is shape:
+                return True
+            content = getattr(s, 'content', None)
+            if isinstance(content, list):
+                stack.extend(content)
+        return False
+
+    def _detach(self, shape):
+        """Take *shape* out of the canvas or of the group that really holds it,
+        by identity; a group it leaves empty goes too (up the chain). Removing
+        it with Group.remove from every top-level shape also looked inside the
+        row it had just joined, and the panel was lost (review 2026-12-17)."""
+        if any(s is shape for s in self.shapes_to_draw):
+            self.shapes_to_draw[:] = [s for s in self.shapes_to_draw if s is not shape]
+            return
+        holder = self._group_of(shape)
+        while holder is not None:
+            holder.content[:] = [s for s in holder.content if s is not shape]
+            if holder.content:
+                holder.update()
+                return
+            shape, holder = holder, self._group_of(holder)
+            if holder is None:
+                self.shapes_to_draw[:] = [s for s in self.shapes_to_draw if s is not shape]
+
+    def _join(self, item1, item2, how):
+        """Join this row (*how* 'add': item1 as one block) or panel by panel
+        ('extend'): item1 leaves where it is, then goes into item2."""
+        if item1 is item2 or self._holds(item1, item2):
+            return False
+        source_top = self.get_top_parent_of_shape(item1)
+        self._detach(item1)
+        getattr(item2, how)(item1)
+        self.set_current_selection(None)
+        item2.update()
+        self.force_update_size_of_parent.emit(item2)
+        self._refit_row_left(source_top, item1, item2)
+        self.update_letters_required.emit()
+        self.update_text_rows.emit()
+        self.undo_redo_save_required.emit()
+        self.update()
+        self.update_size()
+        return True
 
     def swap_images(self, item1, item2):
         """Exchange two panels wherever they sit (two rows, a row and the
@@ -2050,50 +2078,8 @@ class MyWidget(QWidget):
             self.informative_message_required.emit("<font color=#FF0000>Please select something you want to copy/duplicate</font>")
 
     def add(self, item1, item2):
-        # print('add add with', item1, item2)
-
-        # if isinstance(self.selected_shape, Group) or isinstance(self.selected_shape, Image2D):
-        #     print('====dragged object is a group -−> offer swap with another group or add to another group')
-            # print('group of sel', top_parent_of_sel, 'group of dest', top_parent_of_drop_target)
-
-            # will only work for group (and not image2D or alike) otherwise will need to create a shape -−> MEGA TODO
-            source_top = self.get_top_parent_of_shape(item1)
-            item2.add(item1)
-
-            # we remove the drawn shape from all
-            # that is working --> the hard stuff is that I need to remove properly the stuff from parent except there and also from main list
-            try:
-                self.shapes_to_draw.remove(item1)
-            except Exception:
-                pass
-
-
-            # remove selected shape from all but the drop target
-            if True:
-                for shape in self.shapes_to_draw:
-                    try:
-                        if shape == item1:
-                            continue
-                        if shape == item2:
-                            continue
-                        shape.remove(item1)
-                        # TODO --> update shape
-                        shape.update()
-                    except Exception:
-                        pass
-
-
-            self.selected_shape = None  # reset sel
-
-            item2.update()
-            self.force_update_size_of_parent.emit(item2)
-            self._refit_row_left(source_top, item1, item2)
-            self.update_letters_required.emit()
-            self.update_text_rows.emit()
-            self.undo_redo_save_required.emit()
-
-            self.update()
-            self.update_size()
+        """Join this row: item1 goes into item2 as one block."""
+        return self._join(item1, item2, 'add')
 
     def _create_group_with(self, item1, item2, orientation='X'):
         # see when I create a new group and when I simply add to the existing row -> if a single image is added then just append

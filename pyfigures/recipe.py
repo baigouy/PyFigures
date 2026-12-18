@@ -332,9 +332,9 @@ def save_recipe_text(text: str, recipe_path: str) -> str:
     if not isinstance(data, dict):
         raise RecipeError("a recipe must be a mapping (key: value) at the top level")
     recipe_path = os.path.abspath(recipe_path)
-    os.makedirs(os.path.dirname(recipe_path), exist_ok=True)
-    with open(recipe_path, "w", encoding="utf-8") as f:
-        f.write(text)
+    from pyfigures.atomic_io import write_atomic
+    # atomic: an interrupted write left a truncated recipe (review 2026-12-17)
+    write_atomic(recipe_path, text, make_dirs=True)
     return recipe_path
 
 
@@ -1056,9 +1056,118 @@ def _text_styles(spec) -> list:
     return out
 
 
+def _walk_recipe(node, path="recipe"):
+    """(path, key, value) of every mapping entry of the recipe, nested ones included."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield path, k, v
+            yield from _walk_recipe(v, f"{path}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _walk_recipe(v, f"{path}[{i}]")
+
+
+def _check_where_filters(recipe: dict):
+    """Every 'where' row filter is a plain comparison: pandas' query (engine='python')
+    also runs calls and attributes, so a received recipe ran code through it without
+    'allow_scripts' (review 2026-12-17)."""
+    from pyfigures.safe_where import check_where
+    for path, key, value in _walk_recipe(recipe):
+        if key == "where" and value not in (None, ""):
+            why = check_where(value)
+            if why:
+                raise RecipeError(f"{path}.where: {why}")
+
+
+# code steps of a procedure: they run Python, as a script panel does
+_CODE_TOOLS = ("add_scripted_image", "set_script", "add_image_plot")
+
+
+def recipe_code(recipe: dict, recipe_path: str) -> list[str]:
+    """What the recipe would run as Python: its script panels and the code steps of
+    its procedure, one line each (where, and the first line of the code)."""
+    found = []
+    for path, key, value in _walk_recipe(recipe):
+        if key == "script" and isinstance(value, str) and value.strip():
+            first = next((ln.strip() for ln in value.splitlines() if ln.strip()), "")
+            found.append(f"script panel {path.replace('recipe.', '', 1)}: {first[:100]}")
+    proc = recipe.get("procedure")
+    if isinstance(proc, str) and proc:
+        proc_path = _resolve(os.path.dirname(os.path.abspath(recipe_path)), proc)
+        try:
+            from pyfigures.assistant.chat_replay import load_procedure
+            steps = load_procedure(proc_path)
+        except Exception:
+            steps = []                       # a missing procedure is reported by the build
+        for n, step in enumerate(steps, 1):
+            if step.tool in _CODE_TOOLS:
+                found.append(f"procedure step {n}: {step.tool}")
+    return found
+
+
+class RecipeNeedsConsent(RecipeError):
+    """The recipe runs Python code (*code*: what) and the person has not allowed it."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+def _trust_store() -> str:
+    return (os.environ.get("PYFIGURES_TRUSTED_RECIPES")
+            or os.path.join(os.path.expanduser("~"), ".pyfigures", "trusted_recipes.json"))
+
+
+def recipe_fingerprint(recipe: dict) -> str:
+    """The recipe's content (not its file): an edited recipe is a new one."""
+    import hashlib
+    text = json.dumps(recipe, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def is_trusted(recipe: dict) -> bool:
+    try:
+        with open(_trust_store(), encoding="utf-8") as f:
+            return recipe_fingerprint(recipe) in set(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def trust_recipe(recipe: dict):
+    """Remember that the person allowed this recipe's code ("Always for this recipe")."""
+    from pyfigures.atomic_io import write_atomic
+    try:
+        with open(_trust_store(), encoding="utf-8") as f:
+            known = list(json.load(f))
+    except (OSError, ValueError, TypeError):
+        known = []
+    fp = recipe_fingerprint(recipe)
+    if fp not in known:
+        known.append(fp)
+    write_atomic(_trust_store(), json.dumps(known[-500:]), make_dirs=True)
+
+
+def _require_consent(recipe: dict, recipe_path: str, allow_scripts: bool):
+    """Code in a recipe runs only with the consent of the person building it: the
+    caller's allow_scripts (CLI --allow-scripts, the GUI's question, MCP
+    allow_scripts=true) or a recipe they allowed before ("Always"). The recipe's own
+    'allow_scripts: true' says it needs scripts; it no longer grants it: a recipe
+    someone sends must not decide for you (review 2026-12-17)."""
+    code = recipe_code(recipe, recipe_path)
+    if not code or allow_scripts or is_trusted(recipe):
+        return
+    raise RecipeNeedsConsent(
+        "this recipe runs Python code on this computer: " + "; ".join(code[:6])
+        + (f" (and {len(code) - 6} more)" if len(code) > 6 else "")
+        + ". Build it only if you trust it: allow it when asked (GUI), with "
+          "--allow-scripts (command line) or allow_scripts=true (MCP, after asking the user).",
+        code)
+
+
 def _plan(recipe: dict, recipe_path: str) -> dict:
     """Validate the recipe and expand it into a concrete build plan (resolved
     paths, globs expanded, defaults merged). Raises RecipeError."""
+    _check_where_filters(recipe)
     base = os.path.dirname(os.path.abspath(recipe_path))
     unknown = set(recipe) - _TOP_KEYS
     if unknown:
@@ -1653,8 +1762,8 @@ def _export(M, out, spec, base):
     elif kind == "ledger":
         res = M.export_adjustment_ledger(out)
         _check(res, step)
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(res)
+        from pyfigures.atomic_io import write_atomic
+        write_atomic(target, res)
     elif kind == "pptx":
         res = M.export_pptx(out, target)
     elif kind == "illustrator":
@@ -1988,13 +2097,18 @@ def zoom_size_changes(old: list, new: list) -> list:
     return out
 
 
-def build_figure_from_recipe(recipe_path: str) -> dict:
+def build_figure_from_recipe(recipe_path: str, allow_scripts: bool = False) -> dict:
     """Build the figure described by *recipe_path*; returns a summary dict.
     Raises RecipeError on any invalid input or failed step. A build that fails
     half-way leaves the output as it was (absent, or the previous figure);
-    only a failed ``checks`` entry keeps the new figure, as documented."""
+    only a failed ``checks`` entry keeps the new figure, as documented.
+    *allow_scripts*: the person allows the recipe's Python code (script panels,
+    code steps of its procedure); without it such a recipe raises RecipeNeedsConsent
+    unless they allowed this exact recipe before."""
     from pyfigures import history
-    plan = _plan(load_recipe(recipe_path), recipe_path)
+    recipe = load_recipe(recipe_path)
+    plan = _plan(recipe, recipe_path)
+    _require_consent(recipe, recipe_path, allow_scripts)
     before = history.capture(plan["output"])
     try:
         return _build_plan(plan, recipe_path)
@@ -2268,7 +2382,8 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
         from pyfigures.assistant.chat_replay import run_procedure_on_file
         ran = run_procedure_on_file(plan["procedure"], out)
         for number, error in ran["failed"]:
-            raise RecipeError(f"procedure step {number} failed: {error} (the figure was saved to {out})")
+            # the run saved nothing (it stops at a failed step) and the build is rolled back
+            raise RecipeError(f"procedure step {number} failed: {error} (the figure was not changed)")
 
     # checks: before the exports, so a failing figure is never exported
     checks, failed = {}, []
@@ -2372,6 +2487,9 @@ def main(argv=None) -> int:
     b.add_argument("recipe", nargs="+", help="recipe file(s) (.yaml / .yml / .json)")
     b.add_argument("--render", metavar="EXT",
                    help="also export each built figure next to it (e.g. png, pdf, svg)")
+    b.add_argument("--allow-scripts", action="store_true",
+                   help="allow the recipes' Python code (script panels, code steps of a "
+                        "procedure); without it you are asked (in a terminal) or it is refused")
     lu = sub.add_parser("luts", help="list the LUT names a recipe 'lut:' accepts (MCP: list_luts)")
     lu.add_argument("query", nargs="?", default=None, help="part of a name, e.g. green or viridis")
     args = ap.parse_args(argv)
@@ -2383,7 +2501,18 @@ def main(argv=None) -> int:
     status = 0
     for rp in args.recipe:
         try:
-            res = build_figure_from_recipe(rp)
+            try:
+                res = build_figure_from_recipe(rp, allow_scripts=args.allow_scripts)
+            except RecipeNeedsConsent as e:
+                # asked once, in a terminal; refused when nobody can answer (CI, a pipe)
+                if not (sys.stdin and sys.stdin.isatty()):
+                    raise
+                print(f"{rp} runs Python code on this computer:", file=sys.stderr)
+                for line in e.code:
+                    print("  " + line, file=sys.stderr)
+                if input("Run it? [y/N] ").strip().lower() not in ("y", "yes"):
+                    raise
+                res = build_figure_from_recipe(rp, allow_scripts=True)
             if args.render:
                 from pyfigures.mcp_server import export_figure
                 target = os.path.splitext(res["output"])[0] + "." + args.render.lstrip(".")

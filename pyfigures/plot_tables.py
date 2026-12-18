@@ -218,7 +218,13 @@ def consolidate_plot_tables(pyf_path: str, files_dir: str | None = None) -> list
             el.text = f'""{new}""' if wrapped else new
             changed = True
     if changed:
-        tree.write(pyf_path, encoding="utf-8", xml_declaration=False)
+        # atomic: this rewrites the user's figure (a crash or a OneDrive lock mid-write
+        # left a truncated .pyf, review 2026-12-17)
+        import io
+        from pyfigures.atomic_io import write_atomic
+        buf = io.BytesIO()
+        tree.write(buf, encoding="utf-8", xml_declaration=False)
+        write_atomic(pyf_path, buf.getvalue())
     return list(copied.items())
 
 

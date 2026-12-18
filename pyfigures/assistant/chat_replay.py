@@ -278,7 +278,11 @@ def result_text(out, limit=4000) -> str:
 def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True) -> dict:
     """Open *pyf_path* in an off-screen PyFigures window, run every step of
     *procedure* (a path or a list of Steps), save to *out_path* (default: in place).
-    Returns {'done', 'failed': [(step number, error)], 'output'}."""
+    A run that stopped at a failed step (*stop_on_error*) saves nothing: the half-edited
+    figure was written over the source file (review 2026-12-17).
+    Returns {'done', 'total', 'failed': [(step number, error)], 'saved', 'output'}
+    ('output' is None when nothing was saved)."""
+    import shutil
     import threading
     from batoolset.settings.global_settings import set_UI
     from qtpy.QtWidgets import QApplication
@@ -296,12 +300,15 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
     # a runtime folder of its own: a PyFigures window sharing its figure with the chat
     # (same user folder) would refuse a second shared window
     saved_runtime = os.environ.get('PYFIGURES_LIVE_RUNTIME')
-    os.environ['PYFIGURES_LIVE_RUNTIME'] = tempfile.mkdtemp(prefix='pyfigures_procedure_')
-    launch.start_live_session(window)
+    runtime = tempfile.mkdtemp(prefix='pyfigures_procedure_')
+    os.environ['PYFIGURES_LIVE_RUNTIME'] = runtime
     path = Path(pyf_path)
-    runner = Runner((str(path.parent), path.stem))
-    done, failed = 0, []
+    done, failed, saved = 0, [], False
     try:
+        # inside the try: a start that fails (another shared window) still closes
+        # the off-screen window and puts PYFIGURES_LIVE_RUNTIME back
+        launch.start_live_session(window)
+        runner = Runner((str(path.parent), path.stem))
         for number, step in enumerate(steps, 1):
             box = {}
 
@@ -321,10 +328,16 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
                     break
             else:
                 done += 1
-        window._save_state_to_file(str(out_path or pyf_path))
+        if not (failed and stop_on_error):
+            window._save_state_to_file(str(out_path or pyf_path))
+            saved = True
     finally:
-        launch.stop_live_session(window)
-        # saved above (or failed before any step): closing the off-screen window must not
+        try:
+            launch.stop_live_session(window)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        # saved above (or not to be saved): closing the off-screen window must not
         # ask to save (the MCP run_procedure / command line waited on that question)
         window._dirty = False
         window.close()
@@ -332,7 +345,9 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
             os.environ.pop('PYFIGURES_LIVE_RUNTIME', None)
         else:
             os.environ['PYFIGURES_LIVE_RUNTIME'] = saved_runtime
-    return {'done': done, 'total': len(steps), 'failed': failed, 'output': str(out_path or pyf_path)}
+        shutil.rmtree(runtime, ignore_errors=True)
+    return {'done': done, 'total': len(steps), 'failed': failed, 'saved': saved,
+            'output': str(out_path or pyf_path) if saved else None}
 
 
 def main(argv=None) -> int:

@@ -364,8 +364,12 @@ def extract_with_endpoint(text, journal, model, stage="unspecified", source_url=
                "response_format": {"type": "json_schema",
                                    "json_schema": {"name": "journal_style", "schema": p["schema"]}}}
     headers = {"Content-Type": "application/json"}
+    key_withheld = False
     if os.environ.get("JOURNAL_STYLE_API_KEY"):
-        headers["Authorization"] = "Bearer " + os.environ["JOURNAL_STYLE_API_KEY"]
+        if key_may_go_to(base_url):
+            headers["Authorization"] = "Bearer " + os.environ["JOURNAL_STYLE_API_KEY"]
+        else:
+            key_withheld = True
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
                                  data=json.dumps(payload).encode("utf-8"), headers=headers)
     from pyfigures.extras import ssl_context      # certifi: a bad Windows certificate breaks the default
@@ -377,7 +381,31 @@ def extract_with_endpoint(text, journal, model, stage="unspecified", source_url=
     content = (choice.get("message") or {}).get("content")
     if not content:
         raise StyleError("the model returned no content; nothing was saved")
-    return import_model_reply(content, text, journal, stage, source_url, article_type)
+    style, warnings = import_model_reply(content, text, journal, stage, source_url, article_type)
+    if key_withheld:
+        warnings = list(warnings) + [
+            "JOURNAL_STYLE_API_KEY was not sent: it goes only to a server on this computer, or "
+            "to the one set in JOURNAL_STYLE_BASE_URL (https)"]
+    return style, warnings
+
+
+def key_may_go_to(base_url: str) -> bool:
+    """JOURNAL_STYLE_API_KEY is sent to a server on this computer, or to the one the
+    person set in JOURNAL_STYLE_BASE_URL (over https), never to a base_url chosen by a
+    model or by text it read (review 2026-12-17: it went to any host, plain http too)."""
+    from urllib.parse import urlsplit
+    try:
+        target = urlsplit(str(base_url))
+    except ValueError:
+        return False
+    if (target.hostname or "").lower() in ("127.0.0.1", "localhost", "::1"):
+        return True
+    chosen = os.environ.get("JOURNAL_STYLE_BASE_URL", "").strip()
+    if not chosen or target.scheme != "https":
+        return False
+    mine = urlsplit(chosen)
+    return (mine.scheme == "https" and (mine.hostname or "").lower() == (target.hostname or "").lower()
+            and (mine.port or 443) == (target.port or 443))
 
 
 # ---------------------------------------------------------------------------

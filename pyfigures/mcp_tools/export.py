@@ -35,6 +35,7 @@ from .core import (
     _load_objects_lazy,
     _read_caption,
     _read_stats,
+    _current_stats,
     _run_headless_op,
     _save,
     _set_child_text,
@@ -1150,19 +1151,30 @@ def _panel_lut(img) -> str | None:
 # templates: convert a whole figure into reusable template slots
 # ---------------------------------------------------------------------------
 @mcp.tool()
-def templatify_figure(pyf_path: str) -> str:
+def templatify_figure(pyf_path: str, out_path: str = "") -> str:
     """Convert every image panel into an empty template slot (GUI: Template →
     Convert figure to template).
 
-    Keeps the entire layout, annotations, scale bars and labels, but clears each
-    panel's linked file (sets it to the ``@template@`` placeholder) so the figure
-    becomes a reusable skeleton. Fill the slots later with fill_template() /
-    batch_fill_templates(). Scripted panels and existing template slots are left
-    untouched.
+    Keeps the layout, annotations, scale bars and labels, but clears each panel's
+    linked file (the ``@template@`` placeholder) so the figure becomes a reusable
+    skeleton; insets are removed, as in the GUI. *out_path*: write the template
+    there and keep the figure (the GUI asks for a new name); omitted, the figure
+    itself is converted (undo_last brings it back). Fill the slots later with
+    fill_template() / batch_fill_templates(). Scripted panels and existing
+    template slots are left untouched.
 
     Returns how many panels were converted.
     """
+    if out_path and not out_path.lower().endswith(".pyf"):
+        return "ERROR: out_path must be a .pyf file; nothing was changed."
     tree, root = _load(pyf_path)
+    # insets (Image2D inside a panel's annotations) cannot be refilled: removed, as
+    # the GUI does; they were turned into template slots here (review 2026-12-17)
+    insets = 0
+    for annots in root.iter("annotations"):
+        for inset in [c for c in annots if c.tag == "Image2D"]:
+            annots.remove(inset)
+            insets += 1
     n = 0
     for img in root.iter("Image2D"):
         fn = img.find("filename")
@@ -1175,8 +1187,11 @@ def templatify_figure(pyf_path: str) -> str:
         if pxf is not None:
             pxf.text = "0"          # is_template() resets the conversion factor
         n += 1
-    _save(tree, pyf_path)
-    return (f"Converted {n} panel(s) into template slots. "
+    _save(tree, out_path or pyf_path)
+    where = (f"saved as {out_path}; {os.path.basename(pyf_path)} is unchanged" if out_path
+             else f"{os.path.basename(pyf_path)} itself was converted (undo_last brings it back)")
+    removed = f" {insets} inset(s) removed." if insets else ""
+    return (f"Converted {n} panel(s) into template slots ({where}).{removed} "
             "Fill them with fill_template() or batch_fill_templates().")
 
 
@@ -1657,7 +1672,7 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
         caption_written = True
 
     # ── statistics ───────────────────────────────────────────────────────────
-    stats_entries = _read_stats(pyf_path)
+    stats_entries = _current_stats(pyf_path)   # only plots still in the figure
     if stats_entries:
         with open(os.path.join(out_dir, "statistics.json"), "w", encoding="utf-8") as f:
             json.dump(stats_entries, f, ensure_ascii=False, indent=2)
@@ -2494,20 +2509,29 @@ def export_adjustment_ledger(pyf_path: str) -> str:
     # statistics provenance (from the .stats.json sidecar written by add_data_plot
     # / add_significance_bracket_from_data) — feeds the Methods 'Statistical
     # analysis' sentence.
-    stats_entries = _read_stats(pyf_path)
+    stats_entries = _current_stats(pyf_path)   # only plots still in the figure
+    def _plot_test(s):
+        if s.get("effects") is not None:                          # two-way ANOVA
+            eff = "; ".join(f"{e['effect']} p={e['p']:.3g}"
+                            for e in s["effects"] if e.get("p") is not None)
+            return f"{s['test']} ({eff})" if eff else s["test"]
+        if s.get("r") is not None:                                # correlation
+            return (f"{s['test']} (r={s['r']:.3g}, "
+                    f"p={s.get('p', float('nan')):.3g}, n={s.get('n')})")
+        corr = f", {s['correction']}" if s.get("correction") else ""  # group comparison
+        return f"{s['test']}{corr}"
+
     tests_used: list[str] = []
     for s in stats_entries:
-        if s.get("source") == "data_plot" and s.get("test"):
-            if s.get("effects") is not None:                      # two-way ANOVA
-                eff = "; ".join(f"{e['effect']} p={e['p']:.3g}"
-                                for e in s["effects"] if e.get("p") is not None)
-                tests_used.append(f"{s['test']} ({eff})" if eff else s["test"])
-            elif s.get("r") is not None:                         # correlation
-                tests_used.append(f"{s['test']} (r={s['r']:.3g}, "
-                                  f"p={s.get('p', float('nan')):.3g}, n={s.get('n')})")
-            else:                                                # group comparison
-                corr = f", {s['correction']}" if s.get("correction") else ""
-                tests_used.append(f"{s['test']}{corr}")
+        if s.get("source") == "data_plot" and isinstance(s.get("facets"), dict):
+            # a faceted plot: one test per facet, kept under "facets" (no top-level
+            # "test"): left out of the Methods text, unlike the caption legend
+            for value, rec in s["facets"].items():
+                if isinstance(rec, dict) and rec.get("test"):
+                    where = value if "=" in str(value) else f"{s.get('facet') or 'facet'} = {value}"
+                    tests_used.append(f"{_plot_test(rec)} ({where})")
+        elif s.get("source") == "data_plot" and s.get("test"):
+            tests_used.append(_plot_test(s))
         elif s.get("source") == "significance_bracket" and s.get("test"):
             ga, gb = s.get("group_a", "A"), s.get("group_b", "B")
             tests_used.append(f"{s['test']} ({ga} vs {gb}, p={s.get('p', float('nan')):.4g})")

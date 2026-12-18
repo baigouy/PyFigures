@@ -190,6 +190,9 @@ def main(argv=None):
                                              "http://HOST:PORT/mcp (see pyfigures.mcp_control).")
     ap.add_argument("--transport", choices=["stdio", "http", "sse"], default="stdio")
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--allow-remote", action="store_true",
+                    help="allow a --host other computers can reach (the server has no login; "
+                         "its tools read and write files): trusted networks only")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--tools", choices=["all", "categories"],
                     default=os.environ.get("PYFIGURES_MCP_TOOLS", "all"),
@@ -205,8 +208,20 @@ def main(argv=None):
     if a.transport == "stdio":
         run_stdio(server)
         return
+    if a.host.strip("[]").lower() not in ("127.0.0.1", "localhost", "::1") and not a.allow_remote:
+        ap.error(f"--host {a.host} lets other computers use the tools (no login): "
+                 f"add --allow-remote only on a network you trust")
     server.settings.host = a.host
     server.settings.port = a.port
+    if not a.allow_remote:
+        # DNS-rebinding protection, explicitly: a web page in the browser must not reach
+        # the server through a name that resolves to 127.0.0.1 (FastMCP only enables it
+        # when the host is local at construction; set here whatever the surface built)
+        from mcp.server.transport_security import TransportSecuritySettings
+        server.settings.transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"])
     server.run(transport="streamable-http" if a.transport == "http" else "sse")
 
 

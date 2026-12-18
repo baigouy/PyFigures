@@ -175,8 +175,16 @@ TEMPLATE = """<!doctype html>
     return lines;
   }
 
+  // JSON written inside <script>: '<' '>' '&' and the two line separators as \\u
+  // escapes, so a comment holding "</script>" cannot end the block and run as
+  // code when the file is opened (JSON.parse reads them back unchanged)
+  function safeJson(obj) {
+    return JSON.stringify(obj).replace(/</g, '\\\\u003c').replace(/>/g, '\\\\u003e')
+      .replace(/&/g, '\\\\u0026').replace(/\\u2028/g, '\\\\u2028').replace(/\\u2029/g, '\\\\u2029');
+  }
+
   function downloadReviewedCopy() {
-    dataEl.textContent = JSON.stringify({
+    dataEl.textContent = safeJson({
       comments: comments, author: authorInput.value || '', owner_email: data.owner_email || '',
       general: general.value || ''
     });

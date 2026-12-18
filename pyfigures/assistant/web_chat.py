@@ -106,16 +106,49 @@ _FILE_WORDS = ('save', 'export', 'write', 'consolidate', 'bundle', 'render', 'sc
 _PATH_KEYS = ('path', 'folder', 'dir', 'directory', 'file', 'filename')
 
 
+# the app's own menus, buttons and dialogs (File > Save, Export, Quit, a file name typed
+# into a dialog): never driven from a web page without a click
+_NATIVE_PREFIXES = ('native_gui', 'use_native_gui', 'open_native_menu', 'inspect_native_gui')
+_PATH_VALUE = re.compile(r'^(?:[A-Za-z]:[\\/]|[\\/]|~|file:|\\\\)')
+
+
+def _names_a_file(value, key=''):
+    """A file or folder anywhere in an argument: a value under a path-like key (also
+    plural: paths, files), or any string that looks like a path, in lists and nested
+    mappings too. Only plain string values were checked: list-valued 'paths' (dropping
+    files into the figure) and nested ones got through (review 2026-12-17)."""
+    k = str(key).lower().rstrip('s') if key else ''
+    if isinstance(value, str):
+        v = value.strip()
+        if not v or v == 'live':
+            return False
+        return bool((k and k.endswith(_PATH_KEYS)) or _PATH_VALUE.match(v))
+    if isinstance(value, dict):
+        return any(_names_a_file(v, kk) for kk, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_names_a_file(v, key) for v in value)
+    return False
+
+
 def writes_files(call):
-    """The call saves, exports or runs a script, or names a file or folder
-    (the open figure's own 'live' path apart)."""
+    """The call needs the person's click even in Automatic mode: it saves, exports or
+    runs a script, drives the app's own menus / dialogs, or names a file or folder
+    anywhere in its arguments (the open figure's own 'live' path apart); a batch needs
+    one when any of its steps does."""
     tool, args = call['tool'], call.get('arguments') or {}
     if tool == 'use_pyfigures_tool':
+        batch = args.get('batch') if isinstance(args, dict) else None
+        if isinstance(batch, list) and any(
+                writes_files({'tool': 'use_pyfigures_tool', 'arguments': step if isinstance(step, dict) else {}})
+                or (isinstance(step, dict) and writes_files({'tool': str(step.get('tool_name', step.get('tool', ''))),
+                                                             'arguments': step.get('arguments') or {}}))
+                for step in batch):
+            return True
         tool, args = str(args.get('tool_name', '')), args.get('arguments') or {}
-    if any(word in tool.lower() for word in _FILE_WORDS):
+    name = str(tool).lower()
+    if any(word in name for word in _FILE_WORDS) or name.startswith(_NATIVE_PREFIXES):
         return True
-    return any(isinstance(k, str) and k.lower().endswith(_PATH_KEYS) and isinstance(v, str)
-               and v not in ('', 'live') for k, v in (args.items() if isinstance(args, dict) else ()))
+    return _names_a_file(args)
 
 
 def _strip_fences(text):

@@ -167,7 +167,10 @@ class _PyfLoaderWorker(QObject):
                 xml_string, moved = resolve_moved_paths(xml_string, path)
                 if moved:
                     self.paths_relocated.emit(path, len(moved))
-                if has_custom_script(xml_string):
+                from pyfigures import script_trust
+                # PyFigures' own plot / table scripts and those accepted this session
+                # do not ask (every figure with a plot asked); any other script does
+                if script_trust.untrusted(xml_string):
                     # Ship the raw xml: building the objects executes the custom
                     # scripts, so for scripted files that must only happen after the
                     # user approved the security prompt (on the main thread).
@@ -905,8 +908,12 @@ class EZFIG_GUI(QMainWindow):
         # (Tools > MCP server…); one started here is stopped at close
         self._started_mcp_http = False
         try:
-            from pyfigures.gui.mcp_server_dialog import autostart_http_server
-            self._started_mcp_http = autostart_http_server()
+            from pyfigures.assistant import ai_features_enabled
+            # not in the no-AI build: it hides the MCP dialog, the only way to turn the
+            # autostart off, and promises to share nothing (review 2026-12-17)
+            if ai_features_enabled():
+                from pyfigures.gui.mcp_server_dialog import autostart_http_server
+                self._started_mcp_http = autostart_http_server()
         except Exception:
             traceback.print_exc()
 
@@ -4113,6 +4120,17 @@ class EZFIG_GUI(QMainWindow):
             if _moved:
                 self._on_pyf_paths_relocated(path_to_xml_file, len(_moved))
 
+            # building the objects runs the panels' scripts: this path never asked
+            # (figure library, procedures, headless renders, review 2026-12-17).
+            # A copy this window saved for one of its own menu actions (channel merge,
+            # stack views, table panel...: saved, edited by the tool, reloaded) holds the
+            # figure's scripts plus the one the person's action just made: not asked
+            if self._is_own_temp_copy(path_to_xml_file):
+                from pyfigures import script_trust
+                script_trust.accept_xml(xml_string)
+            if not self._scripts_allowed(xml_string, path_to_xml_file):
+                return False
+
             properties = deserialize_to_dict(xml_string)
             # print(properties)
             objects = create_object(list.__name__, properties)
@@ -4297,6 +4315,11 @@ class EZFIG_GUI(QMainWindow):
         # when a single .pyf fully replaces the figure, remember it so Save writes
         # back to it (instead of prompting for a new filename)
         self._pyf_single_source = pyf_list[0] if (len(pyf_list) == 1 and not append) else None
+        # what this load really did (read in _on_pyf_loading_done): a file refused at
+        # the script prompt, or that failed to load, must not become the window's
+        # file (Ctrl+S then wrote the old figure over it, marked clean)
+        self._pyf_applied = 0
+        self._pyf_canvas_cleared = False
         if not append:
             self._bind_label_maths(self._pyf_single_source)
         self.statusBar().showMessage('Loading .pyf file(s), please wait...')
@@ -4328,17 +4351,32 @@ class EZFIG_GUI(QMainWindow):
         self.statusBar().showMessage(
             f'Found {n} source file(s) at a new location relative to the figure.', 8000)
 
+    def _scripts_allowed(self, xml_string, path=None):
+        """May this figure's panel scripts run? PyFigures' own plot / table scripts and
+        those accepted this session never ask (pyfigures.script_trust); any other asks
+        once, No being the default. The one place every way of opening a figure asks
+        (File > Open, a drop, the figure library, reloads): some never asked."""
+        from pyfigures import script_trust
+        scripts = script_trust.untrusted(xml_string)
+        if not scripts:
+            return True
+        name = os.path.basename(str(path)) if path else 'This figure'
+        reply = QMessageBox.warning(
+            self, 'Security Warning',
+            f'{name} contains {len(scripts)} panel script(s) that PyFigures did not write. '
+            'Opening it runs them on this computer, with your rights, now and each time '
+            'it is opened.\n\nOnly open it if you trust where it comes from. Open it?',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if reply != QMessageBox.Yes:
+            return False
+        script_trust.accept(scripts)
+        return True
+
     @Slot(str, object, bool)
     def _on_pyf_file_ready(self, path, properties, has_script):
         try:
             if has_script:
-                reply = QMessageBox.warning(self, 'Security Warning',
-                                            '<span style="color: red;">The file contains custom script code. '
-                                            'Opening this file may pose security risks, as it could execute untrusted or malicious code. '
-                                            'Only proceed if you trust the source of the file and understand the implications.<br><br>'
-                                            'Do you REALLY want to continue?</span>',
-                                            QMessageBox.Yes | QMessageBox.No)
-                if reply == QMessageBox.No:
+                if not self._scripts_allowed(properties, path):
                     QApplication.restoreOverrideCursor()
                     self.statusBar().clearMessage()
                     return
@@ -4365,7 +4403,9 @@ class EZFIG_GUI(QMainWindow):
                     self.paint.EZFIG_panel.shapes_to_draw = []
                     self.paint.EZFIG_panel.set_current_selection(None)
                     self._set_page_background(None)
+                    self._pyf_canvas_cleared = True
                 self._apply_pyf_objects(objects)
+                self._pyf_applied = getattr(self, '_pyf_applied', 0) + 1
                 # Collect all Image2D objects that still need pixel data — including
                 # those nested in Groups (content) and insets stored in annotations —
                 # and queue progressive loading.
@@ -4730,6 +4770,16 @@ class EZFIG_GUI(QMainWindow):
         source = getattr(self, '_pyf_single_source', None)
         opened_by_drop = getattr(self, '_pyf_drop_opens', None)
         self._pyf_drop_opens = None
+        if not getattr(self, '_pyf_applied', 1):
+            # nothing was opened (refused at the script prompt, unreadable): the
+            # window keeps its own file; if the canvas was already emptied for the
+            # replacement, the figure is unsaved and bound to no file
+            if getattr(self, '_pyf_canvas_cleared', False):
+                self.current_file = None
+                self._mark_dirty()
+            self._bind_label_maths(self.current_file)
+            QApplication.restoreOverrideCursor()
+            return
         if opened_by_drop:
             source = opened_by_drop
             self._bind_label_maths(source)
@@ -5246,6 +5296,10 @@ class EZFIG_GUI(QMainWindow):
         # atomic: an interrupted save leaves the previous .pyf intact
         from pyfigures.atomic_io import write_atomic
         write_atomic(file, xml_string, make_dirs=True)
+        # its scripts already run in this window: reloading this state (undo, a
+        # recovery copy, the chat's transactions) must not ask about them again
+        from pyfigures import script_trust
+        script_trust.accept_xml(xml_string)
         # the LaTeX-typeset maths of its labels go with it (equations/labels)
         try:
             from batoolset.latex_tools import save_used
@@ -7173,6 +7227,18 @@ class EZFIG_GUI(QMainWindow):
         self._copy_sidecars(self._sidecar_base(), os.path.splitext(p)[0])
         return p
 
+    def _is_own_temp_copy(self, path):
+        """*path* lies in a temp folder this window made for one of its actions."""
+        try:
+            p = os.path.normcase(os.path.abspath(str(path)))
+        except (TypeError, ValueError):
+            return False
+        for d in getattr(self, '_qc_temp_dirs', []):
+            root = os.path.normcase(os.path.abspath(d))
+            if p.startswith(root + os.sep):
+                return True
+        return False
+
     def _adopt_sidecars_from(self, temp_pyf):
         """After an MCP mutation: bring the sidecars it wrote/updated back to the
         figure (saved file, or the unsaved-figure stash until the next Save)."""
@@ -7352,6 +7418,26 @@ class EZFIG_GUI(QMainWindow):
         except Exception:
             return False
 
+    @staticmethod
+    def _procedure_summary(path):
+        """(one line per step, the steps that run Python) of a procedure file."""
+        import json
+        from pyfigures.assistant import chat_replay as R
+        from pyfigures.recipe import _CODE_TOOLS
+        try:
+            steps = R.load_procedure(path)
+        except Exception as e:
+            return [f'(cannot read the steps: {e})'], []
+        lines, code = [], []
+        for n, s in enumerate(steps, 1):
+            args = json.dumps(s.arguments, ensure_ascii=False, default=str)
+            runs = s.tool in _CODE_TOOLS
+            lines.append(f'{n}. {s.tool} {args[:120]}{"…" if len(args) > 120 else ""}'
+                         + ('   ← runs Python code' if runs else ''))
+            if runs:
+                code.append(n)
+        return lines, code
+
     def replay_drop(self, path, answer=None):
         """A dropped procedure: step through it (Replay a chat…) or run it all now; a
         dropped chat log / debug zip: Replay a chat… on it. *answer* (tests): 'step',
@@ -7370,13 +7456,21 @@ class EZFIG_GUI(QMainWindow):
             # answers (the step table showed only calls, user 2026-11-13)
             return self.replay_chat_in_panel(path) or self.replay_chat_action(path)
         if answer is None:
+            # what it would do is shown before it runs: "Run all now" ran a received file's
+            # steps unseen, script steps included (review 2026-12-17)
+            lines, code = self._procedure_summary(path)
             box = QMessageBox(self)
             box.setWindowTitle('Procedure dropped')
             box.setText(f'{os.path.basename(path)} is a procedure (steps saved from a chat).\n\n'
-                        'Run all its steps on this figure now, or go through them one by one?')
+                        'Run all its steps on this figure now, or go through them one by one?'
+                        + (f'\n\n{len(code)} step(s) run Python code on this computer: only run '
+                           'it if you trust where it comes from.' if code else ''))
+            box.setInformativeText('\n'.join(lines[:8]) + ('\n…' if len(lines) > 8 else ''))
+            box.setDetailedText('\n'.join(lines))
             run = box.addButton('Run all now', QMessageBox.ButtonRole.AcceptRole)
             step = box.addButton('One by one…', QMessageBox.ButtonRole.ActionRole)
             box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(step)
             box.exec()
             answer = 'run' if box.clickedButton() is run else 'step' if box.clickedButton() is step else 'cancel'
         if answer == 'run':
@@ -8482,10 +8576,28 @@ class EZFIG_GUI(QMainWindow):
         recipe = recipe[0] if isinstance(recipe, (list, tuple)) else recipe
         if not self._maybe_save_before_discard('building a figure from a recipe'):
             return
+        from pyfigures.recipe import RecipeNeedsConsent, load_recipe, trust_recipe
         try:
             self.statusBar().showMessage('Building figure from recipe, please wait...')
             QApplication.setOverrideCursor(Qt.WaitCursor)
-            res = build_figure_from_recipe(recipe)
+            try:
+                res = build_figure_from_recipe(recipe)
+            except RecipeNeedsConsent as e:
+                # the recipe runs Python: the person decides, once (or always for
+                # this exact recipe); the recipe's own allow_scripts no longer does
+                QApplication.restoreOverrideCursor()
+                choice = self._ask_recipe_code(recipe, e.code)
+                if choice is None:
+                    self.statusBar().clearMessage()
+                    return
+                if choice == 'always':
+                    trust_recipe(load_recipe(recipe))
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+                res = build_figure_from_recipe(recipe, allow_scripts=True)
+                # its script panels were just allowed: opening the figure does not ask again
+                from pyfigures import script_trust
+                with open(res['output'], encoding='utf-8') as f:
+                    script_trust.accept_xml(f.read())
         except RecipeChecksFailed as e:
             # built and saved, only the checks failed: open it so it can be fixed
             QApplication.restoreOverrideCursor()
@@ -8515,6 +8627,23 @@ class EZFIG_GUI(QMainWindow):
         if res.get('warnings'):
             msg += "\n\nWarnings:\n- " + "\n- ".join(res['warnings'])
         QMessageBox.information(self, 'Figure built from recipe', msg)
+
+    def _ask_recipe_code(self, recipe, code):
+        """'once', 'always' or None (Cancel, the default): may the recipe's Python run?"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle('This recipe runs Python code')
+        box.setText(f'{os.path.basename(str(recipe))} runs Python code on this computer, '
+                    'with your rights. Build it only if you wrote it or trust who did.')
+        box.setDetailedText('\n'.join(code))
+        box.setInformativeText('\n'.join(code[:6]) + ('\n…' if len(code) > 6 else ''))
+        once = box.addButton('Run once', QMessageBox.AcceptRole)
+        always = box.addButton('Always for this recipe', QMessageBox.AcceptRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return 'once' if clicked is once else ('always' if clicked is always else None)
 
     def search_library_action(self):
         """Index a folder tree of past figures and search them by panel / label /
@@ -9085,6 +9214,7 @@ class EZFIG_GUI(QMainWindow):
         if file == 'auto' or file is False:
             file = self.current_file
 
+        previous_file = self.current_file
         success = False
         if not file:
             # Save As starts in the folder of the figure's own file, its name filled in
@@ -9103,7 +9233,20 @@ class EZFIG_GUI(QMainWindow):
             success = True
 
         if self.current_file and success:
-            self._save_state_to_file(self.current_file, popup=f'{self.current_file} Saved')
+            try:
+                self._save_state_to_file(self.current_file, popup=f'{self.current_file} Saved')
+            except Exception as e:
+                # write_atomic gives up on a file locked by OneDrive / an antivirus,
+                # a read-only folder, a full disk: the user only saw a console
+                # traceback, and on quit the window closed with the figure unsaved
+                logger.error('could not save ' + str(self.current_file) + ':\n' + traceback.format_exc())
+                failed = self.current_file
+                self.current_file = previous_file
+                QMessageBox.critical(self, 'Could not save',
+                                     f'The figure could not be saved to:\n{failed}\n\n{e}\n\n'
+                                     'Nothing was written. Close the program that may hold the '
+                                     'file, or use File > Save As to save it elsewhere.')
+                return False
             self._copy_sidecars(sidecar_base_before,
                                 os.path.splitext(self.current_file)[0])
             # snapshot of the source files: the next open reports any that changed
@@ -9192,10 +9335,20 @@ class EZFIG_GUI(QMainWindow):
         self._save(output_file)
 
     def _save(self, output_file):
-        if output_file is not None:
-            self.paint.EZFIG_panel.save(output_file)
-            # counted by Show me how ("file_exported")
-            self._exports_done = getattr(self, '_exports_done', 0) + 1
+        if not output_file:
+            return False
+        try:
+            written = self.paint.EZFIG_panel.save(output_file)
+        except Exception as e:
+            logger.error('export failed:\n' + traceback.format_exc())
+            QMessageBox.critical(self, 'Export failed',
+                                 f'The figure could not be exported to:\n{output_file}\n\n{e}')
+            return False
+        if written is False:                     # the dpi question was cancelled
+            return False
+        # counted by Show me how ("file_exported")
+        self._exports_done = getattr(self, '_exports_done', 0) + 1
+        return True
 
     def _images_loading(self):
         th = getattr(self, '_pyf_loader_thread', None)

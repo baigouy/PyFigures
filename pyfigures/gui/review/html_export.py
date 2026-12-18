@@ -22,6 +22,14 @@ _COMMENT_BLOCK_RE = re.compile(
 )
 
 
+def script_safe_json(obj) -> str:
+    """JSON to write inside a <script> block: '<', '>', '&' and U+2028/9 as \\u escapes.
+    A comment holding "</script><script>…" ended the data block and ran as code when
+    the reviewed copy was opened (review 2026-12-17); json.loads reads them back as is."""
+    return (json.dumps(obj, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
 def build_review_html(image_path: str, source_name: str = "figure", comments=None,
                        author: str = "", owner_email: str = "") -> str:
     """Return a self-contained HTML string embedding *image_path* plus a
@@ -35,8 +43,8 @@ def build_review_html(image_path: str, source_name: str = "figure", comments=Non
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", source_name) or "figure"
     placed = [c for c in comments or [] if c.get("x") is not None]
     general = "\n".join(c.get("text", "") for c in comments or [] if c.get("x") is None)
-    payload = json.dumps({"comments": placed, "author": author, "owner_email": owner_email,
-                          "general": general})
+    payload = script_safe_json({"comments": placed, "author": author, "owner_email": owner_email,
+                                "general": general})
     html = TEMPLATE
     html = html.replace("__IMAGE_DATA_URI__", data_uri)
     html = html.replace("__SOURCE_NAME__", safe_name)
@@ -58,8 +66,23 @@ def extract_comments(html_path: str) -> list:
     m = _COMMENT_BLOCK_RE.search(text)
     if not m:
         raise ValueError("This file doesn't contain PyFigures review data.")
-    data = json.loads(m.group(1))
-    comments = list(data.get("comments", []))
+    try:
+        data = json.loads(m.group(1))
+    except ValueError as e:
+        raise ValueError(f"The review data of this file is damaged: {e}") from None
+    raw = data.get("comments", []) if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        raise ValueError("The review data of this file is damaged: no list of comments.")
+    # a hand-edited or foreign file: an item that is not a comment raised
+    # AttributeError / TypeError, which the GUI did not catch
+    comments = []
+    for c in raw:
+        if not isinstance(c, dict) or not isinstance(c.get("text", ""), str):
+            raise ValueError("The review data of this file is damaged: a comment is not readable.")
+        for k in ("x", "y", "w", "h"):
+            if c.get(k) is not None and not isinstance(c.get(k), (int, float)):
+                raise ValueError(f"The review data of this file is damaged: a comment's {k} is not a number.")
+        comments.append(c)
     # a comment on the whole figure (no position) comes first
     general = str(data.get("general") or "").strip()
     if general:

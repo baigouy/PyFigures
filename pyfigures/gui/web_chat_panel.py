@@ -160,6 +160,24 @@ ACK_AUTOMATIC = ('<p><b>Automatic</b> makes PyFigures press Send on the chat pag
                  'accept no liability for it.</p>')
 
 
+def same_site(chosen: str, shown: str) -> bool:
+    """*shown* (the page in the view) is on the site of *chosen* (the address the person
+    opened): the same host, or a subdomain of it or of its parent domain
+    (chat.mistral.ai and auth.mistral.ai). No address chosen yet: True."""
+    def host(url):
+        h = (QUrl(url).host() or '').lower().rstrip('.')
+        return h[4:] if h.startswith('www.') else h
+    a, b = host(chosen), host(shown)
+    if not a:
+        return True
+    if not b:
+        return False
+    if a == b or b.endswith('.' + a) or a.endswith('.' + b):
+        return True
+    parent = a.split('.', 1)[1] if a.count('.') >= 2 else a
+    return b == parent or b.endswith('.' + parent)
+
+
 def ask_user(parent, title, html):
     """True when the user accepts (a test replaces this)."""
     box = QMessageBox(QMessageBox.Icon.Warning, title, html, parent=parent)
@@ -468,6 +486,10 @@ class WebChatPanel(QFrame):
             QApplication.clipboard().setText(text)
             self.say(f'{what} copied: paste it into the chat (Ctrl+V) and press Send.')
             return
+        if not self.on_chat_site():
+            # the figure's state is never typed into another site's text box
+            self.say(f'{what} was not sent: this page is not the chat site you opened.')
+            return
 
         def written(how):
             if how not in ('textarea', 'editable'):
@@ -519,9 +541,29 @@ class WebChatPanel(QFrame):
         QTimer.singleShot(1500, lambda: check(tries))
 
     # ---- reading answers --------------------------------------------------------
+    def on_chat_site(self):
+        """True while the view shows the chat site the person opened (or a page of
+        it). The whole text of ANY page was read and figure state typed into any text
+        box (review 2026-12-17): a link followed from the chat led elsewhere."""
+        if self.view is None:
+            return False
+        url = getattr(self.view, 'url', None)
+        if not callable(url):
+            return True                 # a stand-in view (tests): it is the chat page
+        return same_site(self.settings.value('url', '') or '', url().toString())
+
     def scan(self):
         if self.view is None or not self.isVisible():
             return
+        if not self.on_chat_site():
+            # another site (a link, a sign-in page): nothing is read from it or typed
+            # into it; reading resumes on the chat site, without new questions
+            if not getattr(self, '_off_site_said', False):
+                self._off_site_said = True
+                self.say('This page is not the chat site you opened: PyFigures does not read '
+                         'it or type into it. Go back to the chat to continue.')
+            return
+        self._off_site_said = False
         baseline = self.baseline_next_scan
         self.baseline_next_scan = False
         def got(text):
@@ -562,7 +604,7 @@ class WebChatPanel(QFrame):
         shown, the page settled), Start runs and is sent by itself, once per
         conversation."""
         if (self.view is None or self.started or self.busy or self.stopped or not self.automatic.isChecked()
-                or self.unchanged_scans < 1):
+                or self.unchanged_scans < 1 or not self.on_chat_site()):
             return
 
         def has_box(found):

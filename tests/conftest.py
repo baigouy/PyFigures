@@ -31,6 +31,11 @@ _isolate_user_prefs()
 # process (tests that set sys.frozen once made it resolve all of Fiji from Maven)
 os.environ["PYFIGURES_SELF_TEST_NO_JVM"] = "1"
 
+# recipes the person allowed to run code ("Always for this recipe"): a throw-away
+# list, so a test run never reads or adds to the user's own
+os.environ["PYFIGURES_TRUSTED_RECIPES"] = os.path.join(
+    tempfile.mkdtemp(prefix="pyfigures_test_trust_"), "trusted_recipes.json")
+
 
 # A test that hangs inside native code (a Qt modal loop, a JVM call) holding the GIL
 # stops pytest-timeout too: twice a CI job then sat silent until GitHub cancelled it
@@ -253,6 +258,20 @@ def _keep_message_box_titles():
 
 
 _keep_message_box_titles()
+
+
+@pytest.fixture(autouse=True)
+def fresh_script_trust():
+    """Each test starts a fresh session: scripts one test accepted (or saved in its
+    window) must not silence the script question in another."""
+    try:
+        from pyfigures import script_trust
+    except Exception:
+        yield
+        return
+    script_trust.forget_all()
+    yield
+    script_trust.forget_all()
 
 
 @pytest.fixture(autouse=True)
