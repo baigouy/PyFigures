@@ -7,6 +7,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtGui import QFont, QImage, QPixmap
 from qtpy.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout,
                             QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout)
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 EXAMPLES = {
     "TikZ picture": "\\begin{tikzpicture}\n"
@@ -83,7 +84,7 @@ class LatexCodeDialog(QDialog):
         self.preview_scroll.setWidget(self.preview)
         layout.addWidget(self.preview_scroll, 2)
         self.error = QLabel()
-        self.error.setStyleSheet("color: #b00020;")
+        self.error.setStyleSheet(themed("color: $danger;"))
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok

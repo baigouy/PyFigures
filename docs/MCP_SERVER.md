@@ -78,18 +78,20 @@ python -m pyfigures.mcp_control snippet --format http
 python -m pyfigures.mcp_control stop                # stops it and every process it started
 ```
 
-**Three tools instead of 211** — every tool listed with its full description
-is about 99k tokens before the first question: too much for a local model's
-context. `--tools categories` (or `PYFIGURES_MCP_TOOLS=categories` in the
-client's environment) lists three instead, about 600 tokens:
+**Three tools instead of 212 (the default)** — every tool listed with its full
+description is about 99k tokens before the first question: too much for a local
+model's context. The server therefore lists three, about 600 tokens:
 `list_pyfigures_categories` (the areas: layout, images, scale bars, plots…),
-`find_pyfigures_tools(query="the user's words")` (matching operations with their
-exact arguments) and `use_pyfigures_tool(tool_name, arguments)` (runs one). Every
-operation stays reachable; a misspelt name or a missing argument answers with the
-close names or the schema.
+`find_pyfigures_tools(query="the user's words")` (matching operations: the best
+one with its exact arguments, the others with a one-line summary; searching an
+operation's name gives its arguments) and `use_pyfigures_tool(tool_name,
+arguments)` (runs one). Every operation stays reachable; a misspelt name or a
+missing argument answers with the close names or the schema. `--tools all` (or
+`PYFIGURES_MCP_TOOLS=all` in the client's environment) lists every tool instead.
 
 ```bash
-python -m pyfigures.mcp_server --tools categories
+python -m pyfigures.mcp_server              # three tools (--tools categories)
+python -m pyfigures.mcp_server --tools all  # every tool
 ```
 
 It listens on this computer only. ChatGPT on the web or in its desktop app only
@@ -396,7 +398,7 @@ and puts the results into the page's message box for the user to send
 
 ## 5. Available tools reference
 
-The server currently exposes **211 tools** (about a sixth of them for the poster designer).
+The server currently exposes **212 tools** (about a sixth of them for the poster designer).
 They are grouped below by purpose. Nearly every capability in the PyFigures GUI
 has an equivalent tool here.
 

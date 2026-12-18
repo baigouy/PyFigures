@@ -585,14 +585,16 @@ class MyWidget(QWidget):
             # 2026-11-19: "better than my uniform grey"). A tiled 16 px pixmap: Qt repeats
             # it natively, as cheap as the flat fill; exports never paint it.
             painter.fillRect(event.rect(), _checker_brush())
-            self._paint(painter)
+            self._paint(painter, event.rect())
         finally:
             # an exception while painting left the painter active, and Qt
             # crashed natively a moment later (access violation; monkey
             # seeds 119 and 143). The exception itself still goes up.
             painter.end()
 
-    def _paint(self, painter):
+    def _paint(self, painter, exposed_rect=None):
+        """*exposed_rect*: the widget region to repaint (paintEvent's event.rect());
+        None paints every shape."""
         painter.save()
 
         # current_clip_rect = painter.clipBoundingRect()
@@ -610,9 +612,13 @@ class MyWidget(QWidget):
 
         # only draw shapes intersecting the exposed region (big win when scrolled);
         # margin absorbs borders/annotations that slightly overflow the shape rect
+        # (it read an undefined 'event': the NameError was swallowed and every repaint
+        # drew every shape, review 2026-12-17)
         exposed = None
         try:
-            exposed = QRectF(event.rect())
+            if exposed_rect is None:
+                raise ValueError('no exposed region: paint everything')
+            exposed = QRectF(exposed_rect)
             if self.scale != 1:
                 exposed = QRectF(exposed.x() / self.scale, exposed.y() / self.scale,
                                  exposed.width() / self.scale, exposed.height() / self.scale)
@@ -649,7 +655,8 @@ class MyWidget(QWidget):
             # painter = QPainter(self)
             # painter.setRenderHint(QPainter.Antialiasing)
 
-            pen = QPen(QColor(Qt.gray).lighter(150), 2, Qt.SolidLine)
+            from pyfigures.gui.theme import ui_colors    # interface colour (screen only)
+            pen = QPen(QColor(ui_colors()['border']), 2, Qt.SolidLine)
             painter.setPen(pen)
 
             # quite good but maybe takes too much space and is not in cm or in inches --> maybe I need a fix --> think of that and fix that
@@ -731,7 +738,8 @@ class MyWidget(QWidget):
         if not self.shapes_to_draw:
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing)
-            hint_color = QColor(200, 30, 30)  # red
+            from pyfigures.gui.theme import ui_colors    # interface colour (screen only)
+            hint_color = QColor(ui_colors()['accent'])
             painter.setPen(hint_color)
 
             # Use cached arrow_x (computed in showEvent to avoid Wayland issues)

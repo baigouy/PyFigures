@@ -34,6 +34,7 @@ from qtpy.QtWidgets import (
 )
 from qtpy.QtCore import Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize, Signal, QObject, QEvent
 from qtpy.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -249,14 +250,16 @@ class TutorialOverlay(QWidget):
         painter.drawPixmap(0, 0, px)
 
         # ── Step 2: spotlight border ──────────────────────────────────────
-        border_color = QColor('#4ade80') if self._done else QColor('#6c9fff')
+        from pyfigures.gui.theme import ui_colors   # the theme's accent / success, never literals
+        _ui = ui_colors()
+        border_color = QColor(_ui['success']) if self._done else QColor(_ui['accent'])
         painter.setPen(QPen(border_color, 2.5))
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(spotlight, 10, 10)
 
         # ── Step 3: animated pulse rings ─────────────────────────────────
         if not self._done:
-            ring_color = QColor('#6c9fff')
+            ring_color = QColor(_ui['accent'])
             center = QPointF(self._target_rect.center())
             base_r = max(self._target_rect.width(), self._target_rect.height()) / 2 + margin
             for i in range(3):
@@ -271,7 +274,7 @@ class TutorialOverlay(QWidget):
             center = QPointF(self._target_rect.center())
             base_r = max(self._target_rect.width(), self._target_rect.height()) / 2 + margin
             pulse_r = base_r + 8 + 4 * abs(0.5 - (self._pulse % 1.0)) * 2
-            painter.setPen(QPen(QColor('#4ade80'), 2))
+            painter.setPen(QPen(QColor(_ui['success']), 2))
             painter.drawEllipse(center, pulse_r, pulse_r)
 
         painter.end()
@@ -296,67 +299,67 @@ class HintBubble(QFrame):
 
     _STYLE = """
         QLabel#needs_label {
-            color: #fbbf24;
+            color: $warning;
             font-size: 12px;
         }
         QPushButton#btn_prepare {
-            background: #92400e;
-            color: #fef3c7;
+            background: $warning;
+            color: $window;
             border: none;
             border-radius: 6px;
             padding: 5px 12px;
             font-size: 12px;
         }
-        QPushButton#btn_prepare:hover { background: #b45309; }
+        QPushButton#btn_prepare:hover { background: $accent_hover; }
         HintBubble {
-            background: #1e293b;
-            border: 1px solid #334155;
+            background: $base;
+            border: 1px solid $border;
             border-radius: 12px;
         }
         QLabel#step_counter {
-            color: #64748b;
+            color: $muted;
             font-size: 12px;
         }
         QLabel#title {
-            color: #f1f5f9;
+            color: $text;
             font-size: 15px;
             font-weight: bold;
         }
         QLabel#message {
-            color: #cbd5e1;
+            color: $text;
             font-size: 13px;
         }
         QLabel#done_label {
-            color: #4ade80;
+            color: $success;
             font-size: 13px;
             font-weight: bold;
         }
         QPushButton#btn_next {
-            background: #3b82f6;
-            color: white;
+            background: $accent;
+            color: $on_accent;
             border: none;
             border-radius: 6px;
             padding: 6px 18px;
             font-size: 13px;
             font-weight: bold;
         }
-        QPushButton#btn_next:hover { background: #2563eb; }
+        QPushButton#btn_next:hover { background: $accent_hover; }
         QPushButton#btn_prev {
-            background: #334155;
-            color: #94a3b8;
+            background: $hover;
+            color: $muted;
             border: none;
             border-radius: 6px;
             padding: 6px 12px;
             font-size: 13px;
         }
-        QPushButton#btn_prev:hover { background: #475569; color: #f1f5f9; }
+        QPushButton#btn_prev:hover { background: $border; color: $text; }
         QPushButton#btn_skip {
             background: transparent;
-            color: #475569;
+            color: $muted;
             border: none;
             font-size: 12px;
         }
-        QPushButton#btn_skip:hover { color: #94a3b8; }
+        QPushButton#btn_skip:hover { color: $text; }
     """
 
     def __init__(self, parent):
@@ -365,7 +368,7 @@ class HintBubble(QFrame):
         # in parent-relative coordinates and the WM never overrides our position.
         self.setWindowFlags(Qt.SubWindow)
         self.setFixedWidth(440)
-        self.setStyleSheet(self._STYLE)
+        self.setStyleSheet(themed(self._STYLE))
         self._drag_pos = None
 
         shadow = QGraphicsDropShadowEffect(self)
@@ -434,7 +437,7 @@ class HintBubble(QFrame):
         self._dots: list[QLabel] = []
         for _ in range(16):        # max steps; extras hidden
             d = QLabel('●')
-            d.setStyleSheet('color: #334155; font-size: 8px;')
+            d.setStyleSheet(themed('color: $border; font-size: 8px;'))
             d.hide()
             dots_row.addWidget(d)
         dots_row.addStretch()
@@ -510,11 +513,11 @@ class HintBubble(QFrame):
             if i < total:
                 d.show()
                 if i < index:
-                    d.setStyleSheet('color: #4ade80; font-size: 8px;')  # done
+                    d.setStyleSheet(themed('color: $success; font-size: 8px;'))  # done
                 elif i == index:
-                    d.setStyleSheet('color: #3b82f6; font-size: 10px;')  # current
+                    d.setStyleSheet(themed('color: $accent; font-size: 10px;'))  # current
                 else:
-                    d.setStyleSheet('color: #334155; font-size: 8px;')  # future
+                    d.setStyleSheet(themed('color: $border; font-size: 8px;'))  # future
             else:
                 d.hide()
 
@@ -568,16 +571,16 @@ class _InDialogHint(QFrame):
 
     _STYLE = """
         _InDialogHint {
-            background: #1e293b;
-            border: 1.5px solid #3b82f6;
+            background: $base;
+            border: 1.5px solid $accent;
             border-radius: 8px;
         }
-        QLabel#dhtitle { color: #f1f5f9; font-size: 12px; font-weight: bold; }
-        QLabel#dhmsg   { color: #cbd5e1; font-size: 11px; background: transparent; }
+        QLabel#dhtitle { color: $text; font-size: 12px; font-weight: bold; }
+        QLabel#dhmsg   { color: $text; font-size: 11px; background: transparent; }
         QScrollArea    { background: transparent; border: none; }
         QWidget#scroll_contents { background: transparent; }
-        QScrollBar:vertical { width: 6px; background: #0f172a; border-radius: 3px; }
-        QScrollBar::handle:vertical { background: #475569; border-radius: 3px; }
+        QScrollBar:vertical { width: 6px; background: $window; border-radius: 3px; }
+        QScrollBar::handle:vertical { background: $border; border-radius: 3px; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
     """
     _W = 340  # inner content width
@@ -586,7 +589,7 @@ class _InDialogHint(QFrame):
         from qtpy.QtWidgets import QScrollArea
         super().__init__(parent_dialog)
         self.setWindowFlags(Qt.SubWindow)
-        self.setStyleSheet(self._STYLE)
+        self.setStyleSheet(themed(self._STYLE))
         self._drag_pos = None
 
         shadow = QGraphicsDropShadowEffect(self)

@@ -11,6 +11,7 @@ The choice is persisted via QSettings (user_prefs).
 
 from batoolset.settings.global_settings import set_UI
 set_UI()
+from qtpy.QtCore import QObject, Signal
 from qtpy.QtWidgets import QApplication
 from batoolset import theme as _bt
 from pyfigures.gui.user_prefs import load_theme, save_theme
@@ -37,6 +38,60 @@ def is_dark_theme(theme_name):
     return resolve_theme(theme_name) == 'dark'
 
 
+def ui_colors() -> dict:
+    """The interface's semantic colours now (batoolset.theme.tokens: window, base,
+    text, muted, border, accent, on_accent, link, success, danger, warning...)."""
+    return _bt.tokens()
+
+
+def themed(qss: str) -> str:
+    """*qss* with $text, $accent, $danger... (batoolset.theme.tokens) filled in for the
+    active theme. Interface colours come from the theme, never literals: a light
+    hint box, a black zoom label or a red error stayed as they were on the dark theme
+    (review 2026-12-17; user rule: theming lives in batoolset.theme)."""
+    from string import Template
+    return Template(qss).safe_substitute({k: v for k, v in ui_colors().items() if isinstance(v, str)})
+
+
+class _Notifier(QObject):
+    """changed(): the theme in use changed (a menu choice, or the OS while on System)."""
+    changed = Signal()
+
+
+_notifier = None
+_follower = None
+
+
+def notifier() -> _Notifier:
+    """Connect to notifier().changed to redraw what takes theme colours (toolbar icons)."""
+    global _notifier
+    if _notifier is None:
+        _notifier = _Notifier(QApplication.instance())
+    return _notifier
+
+
+def _follow_system(app, on):
+    """System (auto) follows the OS live (batoolset.theme.follow_system_theme): it was
+    resolved once, when chosen or at start-up."""
+    global _follower
+    if _follower is not None:
+        try:
+            _follower.changed.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+        timer = getattr(_follower, 'timer', None)
+        if timer is not None:
+            timer.stop()
+        try:
+            _follower.deleteLater()
+        except RuntimeError:
+            pass
+        _follower = None
+    if on:
+        _follower = _bt.follow_system_theme(app, dark=_BATOOLSET['dark'], light=_BATOOLSET['light'])
+        _follower.changed.connect(lambda *_: notifier().changed.emit())
+
+
 def apply_theme(theme_name):
     """Apply *theme_name* (one of THEMES) to the running QApplication.
     Returns the resolved theme name ('light', 'dark' or 'warm') so callers can update icons."""
@@ -47,7 +102,9 @@ def apply_theme(theme_name):
         theme_name = 'system'
     resolved = resolve_theme(theme_name)
     _bt.apply_theme(app, _BATOOLSET[resolved])
+    _follow_system(app, theme_name == 'system')
     save_theme(theme_name)   # from user_prefs
+    notifier().changed.emit()
     return resolved
 
 

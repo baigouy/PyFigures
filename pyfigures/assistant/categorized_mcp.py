@@ -52,7 +52,7 @@ def category_for(name):
         return 'images'
     if name in ('add_placeholder_grid', 'remove_empty_placeholders'):
         return 'layout'
-    if name in ('simulate_color_blindness', 'list_review_comments', 'import_review_comments'):
+    if name in ('simulate_color_blindness', 'list_review_comments', 'import_review_comments', 'audit_figure'):
         return 'quality'
     if name in ('templatify_figure', 'write_xml'):
         return 'create_export'

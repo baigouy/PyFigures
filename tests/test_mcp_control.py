@@ -229,7 +229,8 @@ def test_http_server_starts_answers_and_stops_with_its_children(home):
         async with streamablehttp_client(st["url"]) as (r, w, _):
             async with ClientSession(r, w) as s:
                 await s.initialize()
-                res = await s.call_tool("mcp_server_info", {})
+                # three tools by default (2026-12-18): reached through use_pyfigures_tool
+                res = await s.call_tool("use_pyfigures_tool", {"tool_name": "mcp_server_info"})
                 return res.content[0].text
 
     try:

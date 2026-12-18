@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 import traceback
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 RECORDING_VERSION = 1
 MAX_COPIED_SOURCE_MB = 25          # bigger source images are only referenced
@@ -173,7 +174,7 @@ class BugRecorder:
         self._saved["excepthook"] = sys.excepthook
         sys.excepthook = self._excepthook
         self._badge = QLabel("● REC")
-        self._badge.setStyleSheet("color: #d00; font-weight: bold; padding: 0 6px;")
+        self._badge.setStyleSheet(themed("color: $danger; font-weight: bold; padding: 0 6px;"))
         self._badge.setToolTip("Recording a bug report: Help → Debug → Stop recording")
         self.gui.statusBar().addPermanentWidget(self._badge)
         self.add("start", figure="start.pyf", current_file=getattr(self.gui, "current_file", None),

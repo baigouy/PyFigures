@@ -20,8 +20,9 @@ from pyfigures.assistant.categorized_mcp import CATEGORIES, category_for
 INSTRUCTIONS = (
     "Inspect, create and edit PyFigures .pyf scientific-figure files (and posters). "
     "Only three functions are listed: list_pyfigures_categories gives the areas, "
-    "find_pyfigures_tools(query=the user's words, in English) gives matching operations with their exact "
-    "argument schema and guidance, use_pyfigures_tool(tool_name, arguments) runs one. "
+    "find_pyfigures_tools(query=the user's words, in English) gives matching operations (the best one "
+    "with its exact argument schema; search another's name for its schema), "
+    "use_pyfigures_tool(tool_name, arguments) runs one. "
     "Never guess an operation or argument name: search first; a wrong argument returns the schema. "
     "Start with describe_figure on an existing figure, create_figure for a new one. "
     "The figure open in the PyFigures window (not a file): use_pyfigures_tool('live_window_setup').")
@@ -55,6 +56,17 @@ def _word_set(text):
     return set(_words(text))
 
 
+# search results: the best match (and one named exactly) comes with its whole description and schema
+FULL_MATCHES = 1
+
+
+def _summary(description, limit=200):
+    """The first paragraph of a tool's description, at most *limit* characters."""
+    first = (description or "").strip().split("\n\n", 1)[0].replace("\n", " ")
+    first = re.sub(r"\s+", " ", first)
+    return first if len(first) <= limit else first[:limit - 1].rstrip() + "…"
+
+
 def build(full: FastMCP) -> FastMCP:
     """A FastMCP server whose three tools reach every tool of *full*."""
     tools = full._tool_manager._tools
@@ -84,6 +96,13 @@ def build(full: FastMCP) -> FastMCP:
         offset = max(int(offset or 0), 0)
         words = _words(query)
         q = (query or "").strip().lower()
+        if q and not words and not any(q == n for n in tools):
+            # only filler words ("how do I do it"): every tool scored 0 and the first
+            # ones in alphabetical order came back as "matches" (review 2026-12-17)
+            return {"total_matches": 0, "offset": 0, "next_offset": None, "tools": [],
+                    "hint": "Say what to change in a few words (e.g. 'scale bar', 'rotate "
+                            "image', 'export pdf'), or browse a category "
+                            "(list_pyfigures_categories)."}
         ranked = []
         for name, tool in tools.items():
             cat = category_for(name)
@@ -100,12 +119,23 @@ def build(full: FastMCP) -> FastMCP:
             ranked.append((score, name, tool, cat))
         ranked.sort(key=lambda r: (-r[0], r[1]))
         found = []
-        for _, name, tool, cat in ranked[offset:offset + limit]:
-            found.append({"name": name, "category": cat, "description": tool.description,
-                          "arguments_schema": copy.deepcopy(tool.parameters)})
+        page = ranked[offset:offset + limit]
+        for i, (score, name, tool, cat) in enumerate(page):
+            # the best matches (and one named exactly) in full; the others as a line and
+            # their argument names: "data plot" returned ~40k characters of schemas
+            # (review 2026-12-17). Searching an operation's name gives its schema.
+            if (offset == 0 and i < FULL_MATCHES) or score >= 1000:
+                found.append({"name": name, "category": cat, "description": tool.description,
+                              "arguments_schema": copy.deepcopy(tool.parameters)})
+            else:
+                found.append({"name": name, "category": cat, "summary": _summary(tool.description),
+                              "arguments": list((tool.parameters or {}).get("properties", {}))})
         return {"total_matches": len(ranked), "offset": offset,
                 "next_offset": offset + len(found) if offset + len(found) < len(ranked) else None,
                 "run_with": "use_pyfigures_tool(tool_name=<name>, arguments={...})",
+                **({"details": "for an operation listed with a summary, "
+                               "find_pyfigures_tools(query=<its name>) gives its full schema"}
+                   if any("summary" in f for f in found) else {}),
                 "tools": found}
 
     @server.tool(structured_output=False)

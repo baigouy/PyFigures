@@ -12,6 +12,7 @@ from qtpy.QtWidgets import (QDialog, QFrame, QVBoxLayout, QHBoxLayout, QGridLayo
 
 from pyfigures import mcp_control as C
 from pyfigures.gui import user_prefs
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 
 class McpServerDialog(QDialog):
@@ -143,7 +144,7 @@ class McpServerDialog(QDialog):
         lay.addWidget(self.message)
         self.model_warning = QLabel("⚠ " + C.MODEL_WARNING)
         self.model_warning.setWordWrap(True)
-        self.model_warning.setStyleSheet("color: #a15c00;")
+        self.model_warning.setStyleSheet(themed("color: $warning;"))
         lay.addWidget(self.model_warning)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)

@@ -350,7 +350,7 @@ def test_real_mcp_server_opens_and_closes_the_guide(win, qapp, tmp_path, monkeyp
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYFIGURES_GUI_SESSIONS=str(root))
 
     async def scenario():
-        params = StdioServerParameters(command=sys.executable, args=["-m", "pyfigures.mcp_server"],
+        params = StdioServerParameters(command=sys.executable, args=["-m", "pyfigures.mcp_server", "--tools", "all"],   # calls tools by name
                                        env=env)
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:

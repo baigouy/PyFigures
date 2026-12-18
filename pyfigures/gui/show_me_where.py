@@ -18,8 +18,10 @@ from __future__ import annotations
 
 from qtpy.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from qtpy.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QMenu, QTabWidget
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
-HIGHLIGHT = "background: rgba(249, 115, 22, 40); border: 3px solid #f97316; border-radius: 4px;"
+# the frame around what the guide points at: the theme's warning colour (filled in when shown)
+HIGHLIGHT = "background: transparent; border: 3px solid $warning; border-radius: 4px;"
 
 
 def action_title(text) -> str:
@@ -196,7 +198,7 @@ class ClickGuide(QObject):
         frame.setProperty("clickGuideKey", key)
         frame.setObjectName("clickGuideHighlight")
         frame.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        frame.setStyleSheet(HIGHLIGHT)
+        frame.setStyleSheet(themed(HIGHLIGHT))
         frame.setGeometry(rect.adjusted(-1, -1, 1, 1))
         frame.show()
         frame.raise_()
@@ -339,8 +341,8 @@ class ClickGuide(QObject):
             self._hint = QLabel(self.win)
             self._hint.setObjectName("clickGuideHint")
             self._hint.setWordWrap(True)
-            self._hint.setStyleSheet("background:#fff7ed;color:#7c2d12;border:2px solid #f97316;"
-                                     "border-radius:6px;padding:6px;")
+            self._hint.setStyleSheet(themed("background:$accent_soft;color:$text;border:2px solid $warning;"
+                                            "border-radius:6px;padding:6px;"))
         self._hint.setText("👉 " + text)
         self._hint.setFixedWidth(min(420, max(240, self.win.width() // 3)))
         self._hint.adjustSize()

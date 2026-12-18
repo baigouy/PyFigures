@@ -6,6 +6,7 @@ import sys
 from qtpy.QtWidgets import QApplication, QDialog, QVBoxLayout, QLabel, QPushButton
 from qtpy.QtCore import Qt, QUrl
 from qtpy.QtGui import QDesktopServices
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 # The standalone app bundles GPL/LGPL code (PyQt6, Qt, FFmpeg + x264/x265), so
 # as a whole it is distributed under the GPLv3; installed with pip, PyFigures
@@ -61,7 +62,7 @@ class AboutDialog(QDialog):
 
         # Add email label
         email_label = QLabel(email, self)
-        email_label.setStyleSheet("font-weight: bold; color: blue;")
+        email_label.setStyleSheet(themed("font-weight: bold; color: $link;"))
         email_label.setOpenExternalLinks(True)
         email_link = f'<a href="mailto:{email}">{email}</a>'
         email_label.setText(email_link)

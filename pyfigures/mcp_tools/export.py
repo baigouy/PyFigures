@@ -402,6 +402,9 @@ def _scale_bar_too_small(img) -> dict | None:
             "suggested": f"{pick[0]:g} {pick[1]}" if pick else None}
 
 
+# registered again: a helper inserted above it took its @mcp.tool() (commit 54bc62a),
+# and the instructions, categories and draft_figure kept sending models to it
+@mcp.tool()
 def audit_figure(pyf_path: str) -> str:
     """Inventory every panel and flag what's missing — a quick QC pass.
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from qtpy.QtCore import QEvent, QObject, QSize, Qt
 from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 MIN_SCALE, MAX_SCALE = 0.05, 16.0
 
@@ -72,8 +73,8 @@ class ZoomBar(QFrame):     # a QFrame, not a plain QWidget (PySide2 crash with p
         # floats over the bottom-left corner of the figure area (the right side is the
         # chat's): a row of its own under the canvas left too much empty grey (the user)
         self.setObjectName('ZoomBar')
-        self.setStyleSheet('#ZoomBar { background: rgba(240, 240, 240, 225); border: 1px solid #b4b4b4; '
-                           'border-radius: 4px; } #ZoomBar QLabel { color: black; }')
+        self.setStyleSheet(themed('#ZoomBar { background: $window; border: 1px solid $border; '
+                                  'border-radius: 4px; } #ZoomBar QLabel { color: $text; }'))
         layout.setContentsMargins(2, 1, 4, 1)
         self.adjustSize()
         self._corner = _Corner(self)

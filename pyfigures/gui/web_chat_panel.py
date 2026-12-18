@@ -31,6 +31,7 @@ from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDockWidget, QFr
                             QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from pyfigures.assistant import web_chat
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 SCAN_MS = 1500
 MAX_ROUNDS = 20         # automatic apply-and-send rounds in a row, then it waits for a click
@@ -250,8 +251,8 @@ class WebChatPanel(QFrame):
         self.warning = QLabel(WARNING, self)
         self.warning.setWordWrap(True)
         self.warning.setTextFormat(Qt.TextFormat.RichText)
-        self.warning.setStyleSheet('QLabel { background: #fff3cd; color: #664d03; border: 1px solid #e0b100; '
-                                   'border-radius: 3px; padding: 4px; }')
+        self.warning.setStyleSheet(themed('QLabel { background: $flash; color: $text; border: 1px solid $warning; '
+                                   'border-radius: 3px; padding: 4px; }'))
         layout.addWidget(self.warning)
         top = QHBoxLayout()
         self.address = QComboBox(self)

@@ -22,6 +22,7 @@ from qtpy.QtWidgets import QApplication, QFrame
 
 from pyfigures import guides as _guides
 from pyfigures.gui.tutorial import TutorialStep, _image_stack, _is_channel_panel
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 
 def _clean(text: str) -> str:
@@ -262,7 +263,7 @@ class GuideRunner:
     def _anchor(self, container, action, fallback):
         frame = QFrame(container)
         frame.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        frame.setStyleSheet("background: transparent; border: 2px solid #38bdf8; border-radius: 3px;")
+        frame.setStyleSheet(themed("background: transparent; border: 2px solid $accent; border-radius: 3px;"))
         frame.hide()
         self._anchors.append(frame)
 

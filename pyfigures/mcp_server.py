@@ -195,7 +195,7 @@ def main(argv=None):
                          "its tools read and write files): trusted networks only")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--tools", choices=["all", "categories"],
-                    default=os.environ.get("PYFIGURES_MCP_TOOLS", "all"),
+                    default=os.environ.get("PYFIGURES_MCP_TOOLS", "categories"),
                     help="all: every tool listed (~85k tokens of descriptions); categories: three "
                          "tools (categories, search, run) that reach them all, details on request")
     a = ap.parse_args(argv)

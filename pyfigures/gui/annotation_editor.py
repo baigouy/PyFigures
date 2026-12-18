@@ -1018,7 +1018,9 @@ class VectorialDrawPane2(QWidget):
             self.lastPoint = self._image_point(event)
             self.update()
             return
-        if event.buttons() and Qt.LeftButton:
+        # '&' (the left button among those held): 'and' was true for any button, so a
+        # right- or middle-button drag moved the selected annotations (review 2026-12-17)
+        if event.buttons() & Qt.MouseButton.LeftButton:
             if self.selected_shape and self.currently_drawn_shape is None:
                 logger.debug('moving' + str(self.selected_shape))
                 delta = self._image_point(event) - self.lastPoint

@@ -12,6 +12,7 @@ from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialog
                             QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from pyfigures import equations as E
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 _LATEX_DEFAULT_FONT = "Latin Modern (LaTeX default)"
 _FONTSET_LABELS = {"cm": "Computer Modern (LaTeX)", "stix": "STIX (Times-like)",
@@ -106,7 +107,7 @@ class EquationDialog(QDialog):
         frame_layout.addWidget(self.preview)
         layout.addWidget(frame)
         self.error = QLabel()
-        self.error.setStyleSheet("color: #b00020;")
+        self.error.setStyleSheet(themed("color: $danger;"))
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok

@@ -345,8 +345,9 @@ class _HintBubble(QFrame):
     def __init__(self, parent, html, timeout_ms=25000):
         super().__init__(parent)
         self.setObjectName('hintBubble')
-        self.setStyleSheet('#hintBubble { background: #fff8d6; border: 1px solid #c9b458; '
-                           'border-radius: 8px; } QLabel, QCheckBox { color: #333; }')
+        from pyfigures.gui.theme import themed
+        self.setStyleSheet(themed('#hintBubble { background: $accent_soft; border: 1px solid $accent; '
+                                  'border-radius: 8px; } QLabel, QCheckBox { color: $text; }'))
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip('Click to close')
         layout = QVBoxLayout(self)
@@ -838,8 +839,10 @@ class EZFIG_GUI(QMainWindow):
 
         self.row_or_col_assembly_widget()  # the widget that contain the row or col panels
         self.initUI()
-        from pyfigures.gui.theme import load_saved_theme
+        from pyfigures.gui.theme import load_saved_theme, notifier as _theme_notifier
         self._reload_toolbar_icons(load_saved_theme())
+        # the OS switching light / dark while on System (auto), or another window's menu
+        _theme_notifier().changed.connect(self._on_theme_changed)
         self._active_img_loaders = []
         QApplication.instance().aboutToQuit.connect(self._stop_all_img_loaders)
         _OPEN_WINDOWS.add(self)
@@ -2156,18 +2159,20 @@ class EZFIG_GUI(QMainWindow):
             act.setChecked(name == theme_name)
         self._reload_toolbar_icons(resolved)
 
+    def _on_theme_changed(self):
+        try:
+            self._reload_toolbar_icons(None)
+        except RuntimeError:
+            pass                 # this window is being deleted
+
     def _reload_toolbar_icons(self, theme_name):
-        # theme_name is always the resolved value ('light' or 'dark'), never 'system'.
-        # Use explicit colors so icons are always visible regardless of theme,
-        # and so the enabled/disabled contrast is preserved in both modes.
-        # Dark : enabled = light gray, disabled = dim gray (clearly darker)
-        # Light: enabled = dark gray,  disabled = light gray (clearly lighter)
-        from pyfigures.gui.theme import resolve_theme
-        resolved = resolve_theme(theme_name)  # handle 'system' if called directly
-        if resolved == 'dark':
-            color, color_disabled = '#dcdcdc', '#555555'
-        else:
-            color, color_disabled = '#404040', 'lightgray'
+        # the colours of the theme in use (batoolset.theme.tokens): text for enabled
+        # icons, its disabled shade otherwise. Literal greys were picked by theme name
+        # (the Warm theme got the light theme's, review 2026-12-17). *theme_name* is
+        # kept for the callers; the palette in use decides.
+        from pyfigures.gui.theme import ui_colors
+        t = ui_colors()
+        color, color_disabled = t['text'], t['disabled_text']
         for attr, icon_name in self._TOOLBAR_ICON_MAP:
             action = getattr(self, attr, None)
             if action is not None:
@@ -5934,7 +5939,8 @@ class EZFIG_GUI(QMainWindow):
         add_row('Panels per row:', columns, 'Wrap the montage after this many panels. Auto: one '
                 'row up to 6 frames, then rows of at most 6 (e.g. 10 frames = 2 rows of 5).')
         layout_note = QLabel(frame)
-        layout_note.setStyleSheet('color: gray;')
+        from pyfigures.gui.theme import themed
+        layout_note.setStyleSheet(themed('color: $muted;'))
         grid.addWidget(layout_note, grid.rowCount(), 1)
         proj = QComboBox(frame)
         proj.addItems(['max', 'avg', 'min', 'none'])
@@ -5983,7 +5989,8 @@ class EZFIG_GUI(QMainWindow):
         interval_label = add_row('Time between frames:', interval, interval_tip)
         interval_note = QLabel(frame)
         interval_note.setWordWrap(True)
-        interval_note.setStyleSheet('color: gray;')
+        from pyfigures.gui.theme import themed
+        interval_note.setStyleSheet(themed('color: $muted;'))
         interval_note.setToolTip(interval_tip)
         interval_note.setText(
             'Frame interval of the movie, used for the time stamps — '

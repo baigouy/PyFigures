@@ -21,6 +21,7 @@ from qtpy.QtWidgets import QApplication, QWidget, QLabel
 from qtpy.QtCore import QTimer, QRect
 from qtpy.QtGui import QFont, QFontMetrics, QColor
 from batoolset.icons.tools import get_icon
+from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
 class ClickableScrollArea(QScrollArea):
     """
@@ -86,14 +87,14 @@ class scrollable_EZFIG(QWidget):
         # we add a popup to display the success/failure of the commands
         self.popup_label = QLabel(self)
         # Set a custom stylesheet for the label
-        self.popup_label.setStyleSheet("""
+        self.popup_label.setStyleSheet(themed("""
                  QLabel {
-                     background-color: #33CC33;
+                     background-color: $success;
                      border-radius: 10px;
-                     color: white;
+                     color: $window;
                      padding: 5px;
                  }
-             """)
+             """))
         self.popup_label.setFont(QFont("Arial", 12))
         self.popup_label.hide() # we hide the label by default; we'll show it when show_popup is called
 

@@ -22,14 +22,17 @@ mcp = pytest.importorskip("mcp")
 SAMPLE = Path(__file__).resolve().parent.parent / "pyfigures" / "samples"
 
 
-def _server_params(cwd):
+def _server_params(cwd, tools="all"):
+    """*tools*: the surface to ask for ('all': every tool, as these tests call them by
+    name; None: the server's default, three tools since 2026-12-18)."""
     from mcp import StdioServerParameters
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["QT_API"] = "pyqt6"
     env["PYTHONPATH"] = os.pathsep.join(p for p in [str(Path(__file__).resolve().parent.parent),
                                                      env.get("PYTHONPATH", "")] if p)
-    return StdioServerParameters(command=sys.executable, args=["-m", "pyfigures.mcp_server"],
+    return StdioServerParameters(command=sys.executable,
+                                 args=["-m", "pyfigures.mcp_server"] + (["--tools", tools] if tools else []),
                                  env=env, cwd=str(cwd))
 
 
