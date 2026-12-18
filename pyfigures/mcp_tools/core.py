@@ -1019,12 +1019,23 @@ def _color_to_int(color_spec) -> int:
     s = str(color_spec).strip()
     if s.lower() in _NAMED_COLORS:
         return _NAMED_COLORS[s.lower()]
-    # Hex string (#rrggbb, rrggbb, or #rgb)
+    # Hex string (#rrggbb, rrggbb, #rgb, or #rrggbbaa)
     s_hex = s.lstrip("#")
     if len(s_hex) == 3 and all(c in "0123456789abcdefABCDEF" for c in s_hex):
         s_hex = s_hex[0] * 2 + s_hex[1] * 2 + s_hex[2] * 2
     if len(s_hex) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in s_hex):
-        return int(s_hex[-6:], 16)
+        # 8 digits are CSS's #RRGGBBAA (what people and models write; the alpha is not
+        # stored): they were read as Qt's #AARRGGBB, so "#ff000080" became dark blue
+        # (review 2026-12-17). Nothing in PyFigures writes Qt's form.
+        return int(s_hex[:6], 16)
+    # any CSS colour name (matplotlib's list): only 14 were known
+    try:
+        from matplotlib.colors import CSS4_COLORS
+        css = CSS4_COLORS.get(s.lower().replace(" ", ""))
+        if css:
+            return int(css.lstrip("#"), 16)
+    except ImportError:
+        pass
     raise ColorError(
         f"Cannot parse color {color_spec!r}. "
         "Use a name (white, yellow, …), #rrggbb hex, or an integer."
@@ -1091,7 +1102,11 @@ def _scalebar_info(sb: ET.Element) -> dict:
     }
 
 
-_GENERIC_FAMILIES = {"sans serif", "sans-serif", "ms shell dlg", "ms shell dlg 2", "system-ui", ""}
+# generic names, not a font (Qt's Windows default "MS Shell Dlg" included): one set. It was
+# defined twice and the second, without "ms shell dlg" and "", replaced this one at
+# import (review 2026-12-17)
+_GENERIC_FAMILIES = {"sans serif", "sans-serif", "serif", "monospace", "ms shell dlg", "ms shell dlg 2",
+                     "system-ui", ""}
 
 
 def _html_font_family(html: str) -> str | None:
@@ -3261,7 +3276,6 @@ def _font_report(resolve=()) -> dict | str:
 
 
 # generic CSS / Qt names: not a font of their own, never "missing"
-_GENERIC_FAMILIES = {"sans serif", "sans-serif", "serif", "monospace", "ms shell dlg 2", "system-ui"}
 
 
 def _text_families(root: ET.Element) -> list[str]:

@@ -411,7 +411,20 @@ def set_scale_bar(
             except (TypeError, ValueError):
                 return 0
         visible = (size[0] - _crop("crop_left") - _crop("crop_right")) if size else 0
-        pick = _default_bar_length(visible * px, unit if calibrated else "px") if visible > 0 and px else None
+        # the width in the bar's own unit: a stored pixel size is in µm, px_to_unit in *unit*
+        # (with unit="mm" the stored µm were read as mm: a width 1000x too large, review
+        # 2026-12-17)
+        per_px = (px if px_to_unit is not None else px / _stored_units_per(unit)) if calibrated else px
+        pick = _default_bar_length(visible * per_px, unit if calibrated else "px") \
+            if visible > 0 and per_px else None
+        # no round length of 10-25 % in that unit (a 2 mm wide image: only "1 mm", half
+        # of it): the same width in µm gives one (200 µm)
+        if calibrated and pick is not None and _stored_units_per(unit) > 1:
+            width_in_unit = visible * per_px
+            if pick[1] == unit and pick[0] > 0.3 * width_in_unit:
+                in_um = _default_bar_length(width_in_unit * _stored_units_per(unit), "µm")
+                if in_um is not None:
+                    pick = in_um
         if pick is None:
             return ("ERROR: this image has no scale bar yet and its width is unknown: give its length in "
                     "bar_width_in_units. Nothing was changed.")
@@ -1511,11 +1524,20 @@ def _xml_box(parent: ET.Element, el: ET.Element):
         box = _rect_box(el)
         return box if box[2] > 0 and box[3] > 0 else None
     if el.tag in ("Polygon2D", "PolyLine2D", "Freehand2D"):
+        # their points are stored flat in coords_as_list ([x0, y0, x1, y1...]): the tags
+        # read here before ('points', 'polygon') do not exist, so every polygon, polyline
+        # and freehand ROI was refused (review 2026-12-17)
         try:
+            import ast
             from ..mcp_tools.core import _decode as dec
-            points = dec(el.findtext("points")) or dec(el.findtext("polygon")) or []
-            xs = [float(p[0]) for p in points]
-            ys = [float(p[1]) for p in points]
+            raw = dec(el.findtext("coords_as_list"))
+            values = ast.literal_eval(raw) if isinstance(raw, str) else (raw or [])
+            if values and isinstance(values[0], (list, tuple)):
+                values = [c for p in values for c in p[:2]]
+            xs = [float(v) for v in values[0::2]]
+            ys = [float(v) for v in values[1::2]]
+            n = min(len(xs), len(ys))
+            xs, ys = xs[:n], ys[:n]
             return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)) if xs else None
         except Exception:
             return None

@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from textwrap import indent
@@ -434,12 +435,15 @@ def _tool_with_warnings(*t_args, **t_kwargs):
     def deco(fn):
         @functools.wraps(fn)
         def inner(*args, **kwargs):
-            _TOOL_WARNINGS.clear()
+            outer = getattr(_CALL_DEPTH, "n", 0) == 0
+            if outer:
+                _TOOL_WARNINGS.clear()
             clash = (_non_finite_argument(fn, args, kwargs) or _empty_path_argument(fn, args, kwargs)
                      or _out_of_range_argument(fn, args, kwargs) or _output_clash(fn, args, kwargs))
             if clash:
                 return clash
             from .core import ColorError
+            _CALL_DEPTH.n = getattr(_CALL_DEPTH, "n", 0) + 1
             try:
                 res = fn(*args, **kwargs)
             except ColorError as e:
@@ -451,12 +455,17 @@ def _tool_with_warnings(*t_args, **t_kwargs):
                 hint = (" — create it first with create_figure (or build_figure_from_recipe)"
                         if str(missing).lower().endswith(".pyf") else "")
                 res = f"ERROR: file not found: {missing}{hint}."
+            finally:
+                _CALL_DEPTH.n -= 1
             if isinstance(res, str) and res.startswith("ERROR: image_index") \
                     and "out of range (0 images)" in res:
                 res += _sub_group_hint(fn, args, kwargs)
+            if not outer:
+                return res               # its warnings stay for the outer call to report
             if _TOOL_WARNINGS and isinstance(res, str) \
                     and not res.lstrip().startswith(("{", "[")):
-                res = res + "\n" + "\n".join("WARNING: " + w for w in _TOOL_WARNINGS)
+                seen = list(dict.fromkeys(_TOOL_WARNINGS))
+                res = res + "\n" + "\n".join("WARNING: " + w for w in seen)
             _TOOL_WARNINGS.clear()
             return res
 
@@ -511,6 +520,11 @@ mcp.tool = _tool_with_warnings
 # wrapper installed below appends them to the tool's text result, so a problem
 # is reported instead of the tool claiming success.
 _TOOL_WARNINGS: list[str] = []
+# how many tool calls are running in this thread: a tool calling another (apply_journal_
+# guidelines -> resize_figure, add_zoom_callout -> connect_roi_to_inset...) cleared the
+# outer call's warnings and dropped its own (review 2026-12-17); only the outermost call
+# starts the list and reports it
+_CALL_DEPTH = threading.local()
 
 
 def _warn(msg: str) -> None:

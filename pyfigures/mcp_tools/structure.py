@@ -1820,7 +1820,8 @@ def resize_figure(
       Physical width with explicit units.  Combined with *dpi* to give pixels.
 
     **width_px**
-      Pixel width directly (skip unit conversion).
+      Width of the EXPORTED image in pixels at *dpi* (width_px=1200, dpi=300: 4 in).
+      Not the canvas units of set_size / layout_canvas (72 per inch).
 
     **dpi**
       Resolution used to convert physical units to pixels (default 300).
@@ -2056,8 +2057,9 @@ def layout_canvas(
     After calling this, the figure will open in PyFigures with correct positions and
     sizes — equivalent to what the GUI shows after the first load.
 
-    *width_px*: target width in pixels for each image.
-    *spacing_px*: gap between images (pixels).
+    *width_px*: target width of each image in canvas units (72 per inch, as set_size;
+    not export pixels: resize_figure's width_px is pixels at its dpi).
+    *spacing_px*: gap between images (canvas units).
     *direction*: 'Y' = stack images top-to-bottom (default), 'X' = side by side.
     """
     d = _orientation(direction)
@@ -2205,21 +2207,23 @@ def move_image(
     if not 0 <= src_image_index < len(src_imgs):
         return f"ERROR: src_image_index {src_image_index} out of range ({len(src_imgs)} images)."
 
-    dst_container, err = _get_container(root, dst_group_path)
+    # never into a label row (an image there crashes PyFigures, as every add tool refuses)
+    dst_container, err = _get_container(root, dst_group_path, refuse_label_rows=True)
     if err:
-        return f"ERROR (destination): {err}"
+        return f"ERROR (destination): {err} Nothing was changed."
 
     img = src_imgs[src_image_index]
     src_container.remove(img)
 
-    if dst_image_index < 0:
+    # dst_image_index counts IMAGES, like every other image_index: it counted all children
+    # (sub-groups, and at the root the font / settings trailer, after which an image was
+    # appended, review 2026-12-17)
+    dst_imgs = [c for c in dst_container if c.tag == "Image2D"]
+    if dst_image_index < 0 or dst_image_index >= len(dst_imgs):
         _append_image(dst_container, img, is_root=(not dst_group_path))
     else:
         children = list(dst_container)
-        if dst_image_index >= len(children):
-            dst_container.append(img)
-        else:
-            dst_container.insert(dst_image_index, img)
+        dst_container.insert(children.index(dst_imgs[dst_image_index]), img)
 
     # the row it left may now be empty: kept (removing it would renumber the rows after it in
     # the middle of a series of moves) and said, so that no one tries to delete it (a model
@@ -2425,7 +2429,7 @@ def get_image_property(
 
     *group_path*: [] for free-canvas, [0] for top-level group 0, [0,1] for sub-group.
     *image_index*: 0-based index.
-    *property_name*: exact XML tag name (case-sensitive).
+    *property_name*: the stored name or a common alias (lut, rotation, pixel_size...), any case.
     """
     _, root = _load(pyf_path)
     container, err = _get_container(root, group_path)
@@ -2434,12 +2438,15 @@ def get_image_property(
     imgs = [c for c in container if c.tag == "Image2D"]
     if not 0 <= image_index < len(imgs):
         return f"ERROR: image_index {image_index} out of range ({len(imgs)} images)."
+    # the same names as set_image_property (its aliases, any case): 'lut', 'size_fraction',
+    # 'LUTS' worked there and were "not found" here (review 2026-12-17)
+    from .core import _resolve_image_property
     property_name = _PROPERTY_ALIASES.get(str(property_name).strip().lower(), property_name)
-    val = _child_text(imgs[image_index], property_name)
+    tag, err = _resolve_image_property(imgs[image_index], property_name)
+    if tag is None:
+        return err.replace(' — nothing was changed.', '.')   # already 'ERROR: ...'
+    val = _child_text(imgs[image_index], tag)
     if val is None:
-        child = imgs[image_index].find(property_name)
-        if child is None:
-            return f"Property '{property_name}' not found on this image."
         return "None"
     return repr(val)
 

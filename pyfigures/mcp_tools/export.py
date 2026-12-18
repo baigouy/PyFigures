@@ -1045,7 +1045,7 @@ def style_annotation(
 def add_lut_calibration_bar(
     pyf_path: str,
     group_path: list[int],
-    lut: str = "GRAY",
+    lut: str | None = None,
     vmin: float = 0.0,
     vmax: float = 255.0,
     label: str = "",
@@ -1099,8 +1099,11 @@ def add_lut_calibration_bar(
         if not 0 <= image_index < len(imgs):
             return f"ERROR: image_index {image_index} out of range ({len(imgs)} images); nothing was added."
         target_lut = _panel_lut(imgs[image_index])
-    if not str(lut or "").strip() and image_index is None:
-        return "ERROR: lut is empty: give a LUT name (list_luts lists them), or the panel (image_index) whose LUT to show; nothing was added."
+    # lut omitted: the panel's own LUT, GRAY without a panel (it defaulted to "GRAY", so a
+    # magma panel got a grey bar unless lut="" was passed, review 2026-12-17)
+    if lut is not None and not str(lut).strip() and image_index is None:
+        return ("ERROR: lut is empty: give a LUT name (list_luts lists them), or the panel (image_index) "
+                "whose LUT to show; nothing was added.")
     lut = lut if str(lut or "").strip() else (target_lut or "GRAY")
     # an unknown name used to add a panel whose script fails: an empty panel
     names, errors = _canonical_lut_names([lut])
@@ -1613,11 +1616,34 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
         root = ET.parse(pyf_path).getroot()
     except Exception as e:
         return f"ERROR: could not parse .pyf: {type(e).__name__}: {e}"
+    # a figure whose folder moved finds its sources where they are now, as on opening
+    # (they were all reported "(missing)", review 2026-12-17)
+    try:
+        from pyfigures.path_resolution import resolve_moved_paths_in_tree
+        resolve_moved_paths_in_tree(root, pyf_path)
+    except Exception:
+        pass
+    pyf_dir = os.path.dirname(os.path.abspath(pyf_path))
+
+    def _located(path):
+        """A relative source path is relative to the figure, not to the server's folder."""
+        if path and not os.path.isabs(str(path)) and not os.path.isfile(path):
+            candidate = os.path.join(pyf_dir, str(path))
+            if os.path.isfile(candidate):
+                return candidate
+        return path
 
     # ── render the figure ────────────────────────────────────────────────────
     fig_out = os.path.join(out_dir, f"figure.{image_format}")
+    # a figure.png left by an earlier run was reported as freshly rendered when this
+    # render failed: it is removed first, and success is the render's own answer
+    if os.path.isfile(fig_out):
+        try:
+            os.remove(fig_out)
+        except OSError:
+            pass
     render = export_figure(pyf_path, fig_out, dpi=dpi)
-    figure_ok = os.path.isfile(fig_out)
+    figure_ok = os.path.isfile(fig_out) and not str(render).lstrip().startswith("ERROR")
 
     # ── per-panel source files + manifest ────────────────────────────────────
     manifest_lines = [f"Source data for: {os.path.basename(pyf_path)}", ""]
@@ -1625,14 +1651,19 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
     used_names: set[str] = set()
     idx = 0
     row_map = _row_letter_map(root)
+    # panels only: an inset (an Image2D in a panel's annotations) is part of its panel
+    insets = {id(c) for a in root.iter("annotations") for c in a if c.tag == "Image2D"}
     for img in root.iter("Image2D"):
+        if id(img) in insets:
+            continue
         fn = _decode(img.findtext("filename"))
         script = _decode(img.findtext("custom_loading_script"))
         if (not fn or fn in ("None", "@template@")) and not script:
             continue
         label = _panel_letter_label(img) or row_map.get(img) or f"{idx}"
-        tag = "panel" + re.sub(r"[^A-Za-z0-9]", "", str(label)) or f"panel{idx}"
-        srcs = _panel_source_files(fn, script)
+        # a label of non-ASCII letters only kept "panel" for every one of them
+        tag = "panel" + (re.sub(r"[^A-Za-z0-9]", "", str(label)) or f"{idx}")
+        srcs = [_located(s) for s in _panel_source_files(fn, script)]
         copied = []
         for s in srcs:
             if os.path.isfile(s):
@@ -1646,8 +1677,8 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                 try:
                     shutil.copy2(s, os.path.join(sources_dir, dest))
                     copied.append(dest)
-                except Exception:
-                    pass
+                except OSError as e:     # said, not dropped silently
+                    copied.append(f"(could not copy {os.path.basename(str(s))}: {e.strerror or e})")
             else:
                 copied.append(f"(missing: {os.path.basename(str(s))})")
         # scripted panel with no on-disk source → save its script
@@ -2589,8 +2620,18 @@ def simulate_color_blindness(pyf_path: str, cvd_type: str = "deuteranopia",
     from PIL import Image as PILImage
     import numpy as np
     im = PILImage.open(tmp).convert("RGBA")
+    try:
+        os.remove(tmp)
+        os.rmdir(os.path.dirname(tmp))
+    except OSError:
+        pass
     sim = simulate_array(np.asarray(im), cvd_type)
-    sim_im = PILImage.fromarray(sim, mode="RGBA")
+    # flattened on white, as render_preview does: on a transparent background black text
+    # disappeared in the preview, and JPEG cannot hold transparency ("cannot write mode
+    # RGBA as JPEG" after the whole render, review 2026-12-17)
+    rgba = PILImage.fromarray(sim, mode="RGBA")
+    sim_im = PILImage.new("RGB", rgba.size, (255, 255, 255))
+    sim_im.paste(rgba, mask=rgba.split()[3])
 
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
