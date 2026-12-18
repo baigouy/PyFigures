@@ -62,6 +62,15 @@ def _matplotlib_dejavu_files():
         return []
 
 
+def user_font_dirs() -> list[str]:
+    """Folders of fonts installed for the current user only (Windows), if any."""
+    if os.name != "nt":
+        return []
+    local = os.environ.get("LOCALAPPDATA")
+    d = os.path.join(local, "Microsoft", "Windows", "Fonts") if local else ""
+    return [d] if d and os.path.isdir(d) else []
+
+
 def register_portable_fonts(app=None) -> list[str]:
     """Register bundled + fallback fonts and install the substitution chain.
 
@@ -96,6 +105,17 @@ def register_portable_fonts(app=None) -> list[str]:
         for name in sorted(os.listdir(FONTS_DIR)):
             if name.lower().endswith((".ttf", ".otf")):
                 _add(os.path.join(FONTS_DIR, name))
+
+    # 1b) Windows fonts installed for this user only (the Windows 10+ default without
+    # admin rights): Qt's offscreen platform reads one folder (QT_QPA_FONTDIR =
+    # C:\Windows\Fonts), so headless renders, recipes and MCP exports drew another font
+    # than the GUI for them (review 2026-12-17)
+    for d in user_font_dirs():
+        if os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] != "offscreen":
+            break                 # a normal platform already sees them
+        for name in sorted(os.listdir(d)):
+            if name.lower().endswith((".ttf", ".otf", ".ttc")):
+                _add(os.path.join(d, name))
 
     # 2) guaranteed fallback so text is never lost to a random system font
     for f in _matplotlib_dejavu_files():

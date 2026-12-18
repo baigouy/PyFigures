@@ -107,8 +107,26 @@ def _append(pyf_path: str, entry: dict) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def _write_snapshot(pyf_path: str, n: int, before: dict) -> None:
-    folder = os.path.join(history_dir(pyf_path), f"{n:04d}")
+def _reserve(pyf_path: str, n: int) -> tuple[int, str]:
+    """(number, folder) of a new snapshot: the first number from *n* whose folder this
+    process creates itself. The window and the MCP server both log calls on a figure:
+    'last number + 1' gave both the same number and one snapshot overwrote the other
+    (review 2026-12-17); creating the folder is atomic, so only one of them gets it."""
+    root = history_dir(pyf_path)
+    os.makedirs(root, exist_ok=True)
+    taken = [int(d) for d in os.listdir(root) if d.isdigit()]
+    n = max([n] + [t + 1 for t in taken])
+    while True:
+        folder = os.path.join(root, f"{n:04d}")
+        try:
+            os.mkdir(folder)
+            return n, folder
+        except FileExistsError:
+            n += 1
+
+
+def _write_snapshot(pyf_path: str, n: int, before: dict, folder: str | None = None) -> None:
+    folder = folder or os.path.join(history_dir(pyf_path), f"{n:04d}")
     os.makedirs(folder, exist_ok=True)
     manifest = {}
     for path, data in before.items():
@@ -143,7 +161,10 @@ def record(pyf_path: str, tool: str, arguments: dict, result, before: dict,
     status = "error" if text.lstrip().startswith("ERROR") else (
         "warning" if "WARNING" in text else "ok")
     log = entries(pyf_path)
-    n = (log[-1]["n"] + 1) if log else 1
+    n = (max(e.get("n", 0) for e in log) + 1) if log else 1
+    folder = None
+    if changed:
+        n, folder = _reserve(pyf_path, n)
     entry = {
         "n": n,
         "time": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -158,7 +179,7 @@ def record(pyf_path: str, tool: str, arguments: dict, result, before: dict,
     if undoes is not None:
         entry["undoes"] = undoes
     if changed:
-        _write_snapshot(pyf_path, n, before)
+        _write_snapshot(pyf_path, n, before, folder)
         entry["snapshot"] = f"{n:04d}"
     _append(pyf_path, entry)
     return entry

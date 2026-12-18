@@ -478,19 +478,28 @@ def _all_versions() -> list[dict]:
 
 
 def list_styles() -> list[dict]:
-    """Latest version of each saved style (one per journal and stage)."""
-    latest = {}
+    """The version in use of each saved style (one per journal and stage): the latest
+    reviewed one, else the latest draft; a newer draft is named (newer_draft)."""
+    in_use, newest = {}, {}
+
+    def rank(v):
+        return (v["style"]["status"] == "reviewed", v["version"])
     for v in _all_versions():
         key = (_norm(v["style"]["journal"]), v["style"]["stage"])
-        if key not in latest or v["version"] > latest[key]["version"]:
-            latest[key] = v
+        if key not in in_use or rank(v) > rank(in_use[key]):
+            in_use[key] = v
+        if key not in newest or v["version"] > newest[key]["version"]:
+            newest[key] = v
     rows = []
-    for v in sorted(latest.values(), key=lambda v: (_norm(v["style"]["journal"]), v["style"]["stage"])):
+    for key, v in sorted(in_use.items(), key=lambda kv: kv[0]):
         s = v["style"]
-        rows.append({"journal": s["journal"], "use_as": usable_name(s["journal"]),
-                     "stage": s["stage"], "status": s["status"], "version": v["version"],
-                     "rules": len(s["rules"]), "columns_mm": columns_mm(s),
-                     "saved_at": v["saved_at"], "path": v["path"]})
+        row = {"journal": s["journal"], "use_as": usable_name(s["journal"]),
+               "stage": s["stage"], "status": s["status"], "version": v["version"],
+               "rules": len(s["rules"]), "columns_mm": columns_mm(s),
+               "saved_at": v["saved_at"], "path": v["path"]}
+        if newest[key] is not v:
+            row["newer_draft"] = newest[key]["version"]     # saved, not reviewed: not used yet
+        rows.append(row)
     return rows
 
 
@@ -518,7 +527,10 @@ def find_style(name: str, stage: str | None = None) -> dict | None:
     if not cands:
         return None
     order = {"final": 0, "revised": 1, "initial": 2, "unspecified": 3}
-    cands.sort(key=lambda v: (order.get(v["style"]["stage"], 9), -v["version"]))
+    # a reviewed style before any draft: a model's newer draft (the MCP save makes
+    # drafts) replaced the reviewed "Nature" in every journal lookup (review 2026-12-17)
+    cands.sort(key=lambda v: (v["style"]["status"] != "reviewed",
+                              order.get(v["style"]["stage"], 9), -v["version"]))
     return cands[0]["style"]
 
 

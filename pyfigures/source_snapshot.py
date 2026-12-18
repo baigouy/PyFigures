@@ -135,6 +135,38 @@ def _entry(path, previous=None):
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
 
 
+def _tail(path, n=2):
+    return tuple(os.path.normcase(path).replace("\\", "/").split("/")[-n:])
+
+
+def _follow_move(rec, current, old_folder, new_folder):
+    """The recorded files keyed as the figure sees them now. Keyed by absolute path,
+    a moved figure folder (its sources found at their new place) reported every
+    source "missing" plus "added", and real content changes went unseen (review
+    2026-12-17): a path under the old folder takes the new folder; another one
+    matches the current source with the same last two path parts, when only one does."""
+    missing = [k for k in rec if k not in current]
+    if not missing:
+        return rec
+    out = dict(rec)
+    tails = {}
+    for key in current:
+        tails.setdefault(_tail(key), []).append(key)
+    old = os.path.normcase(os.path.abspath(old_folder)) if old_folder else None
+    new = os.path.normcase(os.path.abspath(new_folder))
+    for key in missing:
+        target = None
+        if old and old != new and key.startswith(old + os.sep):
+            moved = os.path.normcase(os.path.join(new, os.path.relpath(key, old)))
+            if moved in current:
+                target = moved
+        if target is None and len(tails.get(_tail(key), [])) == 1:
+            target = tails[_tail(key)][0]
+        if target is not None and target not in out:
+            out[target] = out.pop(key)
+    return out
+
+
 def compare(pyf_path: str, sources: list[str] | None = None) -> dict:
     """Compare the figure's current sources with its snapshot::
 
@@ -152,6 +184,7 @@ def compare(pyf_path: str, sources: list[str] | None = None) -> dict:
         return res
     rec = {os.path.normcase(k): (k, v) for k, v in snap["files"].items()}
     current = {os.path.normcase(p): p for p in sources}
+    rec = _follow_move(rec, current, snap.get("folder"), os.path.dirname(os.path.abspath(pyf_path)))
     for key, p in current.items():
         if key not in rec:
             res["added"].append(p)
@@ -181,8 +214,13 @@ def record(pyf_path: str, sources: list[str] | None = None) -> int:
     of files recorded. Hashes of unchanged files are reused (fast re-saves)."""
     if sources is None:
         sources = figure_sources(pyf_path)
-    old = (_read(pyf_path) or {}).get("files", {})
+    snap = _read(pyf_path) or {}
+    old = snap.get("files", {})
     old_n = {os.path.normcase(k): v for k, v in old.items()}
+    current = {os.path.normcase(p): p for p in sources}
+    old_n = {k: v for k, (_p, v) in _follow_move(
+        {k: (k, v) for k, v in old_n.items()}, current, snap.get("folder"),
+        os.path.dirname(os.path.abspath(pyf_path))).items()}
     files = {}
     for p in sources:
         try:
@@ -190,6 +228,8 @@ def record(pyf_path: str, sources: list[str] | None = None) -> int:
         except OSError:
             continue
     data = {"version": _VERSION, "figure": os.path.basename(pyf_path),
+            # where the figure was: a moved figure's sources are matched to these
+            "folder": os.path.dirname(os.path.abspath(pyf_path)),
             "saved": time.strftime("%Y-%m-%dT%H:%M:%S"), "files": files}
     from .atomic_io import write_atomic
     write_atomic(snapshot_path(pyf_path), json.dumps(data, indent=1, ensure_ascii=False))

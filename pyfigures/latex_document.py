@@ -268,8 +268,36 @@ def code_document(code: str, preamble: str | None = None):
     return head + "\n\\begin{document}\n" + code.strip() + "\n\\end{document}\n", True
 
 
-def _code_key(code, preamble):
-    raw = json.dumps([CODE_VERSION, code.strip(), preamble or ""])
+# files the code reads: \includegraphics{plot.png}, \input{tab}, \include, pgfplots tables
+_FILE_REFS = re.compile(r"\\(?:includegraphics|input|include|pgfplotstableread|"
+                        r"addplot(?:\+)?\s*(?:\[[^\]]*\])?\s*table(?:\s*\[[^\]]*\])?)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}")
+_TEX_SUFFIXES = ("", ".tex", ".png", ".pdf", ".jpg", ".jpeg", ".eps", ".csv", ".dat", ".txt")
+
+
+def _included_files(code, cwd):
+    """[(path, size, mtime)] of the files *code* reads, found relative to *cwd*."""
+    out = []
+    for name in _FILE_REFS.findall(code or ""):
+        name = name.strip()
+        base = name if os.path.isabs(name) else os.path.join(cwd or "", name)
+        for suffix in _TEX_SUFFIXES:
+            p = base + suffix
+            if os.path.isfile(p):
+                st = os.stat(p)
+                out.append([os.path.normcase(os.path.abspath(p)), st.st_size, int(st.st_mtime)])
+                break
+        else:
+            out.append([os.path.normcase(os.path.abspath(base)), None, None])
+    return out
+
+
+def _code_key(code, preamble, cwd=None):
+    """The cache name of *code*. Code that reads files (\\includegraphics{plot.png},
+    \\input{tab}) also keys on where they are and their size / time: the first PDF was
+    reused forever after plot.png changed, and the same snippet in another figure's
+    folder got the first figure's picture (review 2026-12-17)."""
+    files = _included_files(code, cwd)
+    raw = json.dumps([CODE_VERSION, code.strip(), preamble or ""] + ([files] if files else []))
     return "code_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -279,7 +307,9 @@ def latex_code_pdf(code: str, preamble: str | None = None, cache_dirs=None, cwd=
     in *cwd* (default: the figure's folder) so relative \\includegraphics
     paths work. Raises ValueError (LaTeX's message, or how to install LaTeX)."""
     from batoolset import latex_tools as LT
-    key = _code_key(code, preamble)
+    if cwd is None:
+        cwd = LT.FIGURE_DIR[0] if LT.FIGURE_DIR else os.getcwd()
+    key = _code_key(code, preamble, cwd)
     dirs = list(LT.CACHE_DIRS if cache_dirs is None else cache_dirs) + [LT.user_cache_dir()]
     for d in dirs:
         pdf = os.path.join(d, key + ".pdf")
@@ -289,8 +319,6 @@ def latex_code_pdf(code: str, preamble: str | None = None, cache_dirs=None, cwd=
                 _store_code(pdf, key, code, preamble, [LT.CACHE_DIRS[0]])
             return pdf
     text, whole = code_document(code, preamble)
-    if cwd is None:
-        cwd = LT.FIGURE_DIR[0] if LT.FIGURE_DIR else os.getcwd()
     tmp = tempfile.mkdtemp(prefix="pyf_code_")
     try:
         out = compile_text(text, os.path.join(tmp, key + ".pdf"), cwd, "the LaTeX code",

@@ -167,7 +167,7 @@ created as needed. Forward slashes work on every OS.
 | `text_style` | none | Restyle a family of texts at once: `{target: texts, font: Arial, size: 7, color: white, bold: true, italic: false}`, or a list of such. `target`: `texts` (labels on panels, not the letters), `letters`, `label_rows`, `scale_bars` or `all`; only the keys given change. |
 | `defaults` | none | Options applied to all panels (§5). |
 | `width_mm` / `width_cm` / `width_in` / `width_px` | none | An explicit figure width instead of a `journal` (give one, never with `journal`). §20. |
-| `dpi` | `300` | Resolution used for the size in physical units. |
+| `dpi` | `300` | Resolution used for the size in physical units, and for raster exports that give no `dpi` of their own. |
 | `letter_placement` | `top left` | Corner of the panel letters. |
 | `letter_layout` | `panel` | `panel`: a letter in each panel. `row`: ONE letter per row (A for the first row, B for the second…), outside the row in a margin on its left, as in many journals; the rows are narrowed by the margin so the figure keeps its width, and the panels carry no letter. |
 | `row_letter_align` | `top` | With `letter_layout: row`: `top` (level with the top of the row and its column titles) or `center` (the middle of the row). |
@@ -315,11 +315,17 @@ Every line needs the same number of cells. A single line of several ids
 Keys in `defaults` apply to every panel **for which they make sense**; a panel's
 own value always wins.
 
-Allowed in `defaults`:
+Allowed in `defaults`: any image or plot option except the per-panel-only keys
+below. The usual ones:
 
 | For images / globs | For plots |
 |---|---|
-| `lut`, `crop`, `scale_bar`, `px_to_unit`, `projection`, `rotate`, `flip`, `channels`, `z_range`, `display_range` | `kind`, `error`, `ylabel`, `xlabel`, `stats_mode`, `annotate_stats`, `only_significant` |
+| `lut`, `crop`, `scale_bar`, `px_to_unit`, `projection`, `rotate`, `flip`, `channels`, `z_range`, `display_range` | `kind`, `error`, `ylabel`, `xlabel`, `stats_mode`, `annotate_stats`, `only_significant`, `columns`, `colors`, `where`, `sheet` |
+
+A plot option reaches only the data panels (`plot`, `seaborn`, `table`): image
+kinds have options of the same name that mean something else (a montage's
+`columns` is its grid, a split's `colors` its channel colours), so a plot default
+never sets them.
 
 `lut` and `projection` also reach `montage` panels, and `projection` reaches
 `split` panels. `scale_bar` and `px_to_unit` reach montages and splits too: the
@@ -1102,7 +1108,7 @@ journal already accepted). `copy_style_aspects` picks among `fonts`, `letters`,
 | Format | File | Notes |
 |---|---|---|
 | `pdf`, `svg` | `fig.pdf`, `fig.svg` | Vector, fonts embedded. |
-| `png`, `tif` (`tiff`), `jpg` (`jpeg`) | `fig.png`, … | Raster at `dpi` (300). |
+| `png`, `tif` (`tiff`), `jpg` (`jpeg`) | `fig.png`, … | Raster at the export's `dpi`, else the recipe's `dpi` (300). |
 | `latex` | `fig_latex.pdf` + `.pdf_tex` | Labels typeset by LaTeX; `with_caption: true` wraps it in a figure float. |
 | `print` | `fig_print.tif` | Print-ready TIFF, `color_mode: cmyk` (default) or `rgb`. |
 | `video` | `fig.mp4` | Animates the time-lapse and video panels; `frame_mode: freeze` / `blank`. H.264 (plays in QuickTime, Safari, PowerPoint, browsers) when PyAV is installed (`pip install av` or `pip install pyfigures[video]` — it bundles ffmpeg, nothing else to install); `path: fig.webm` gives VP9, `.mov` / `.mkv` H.264. |

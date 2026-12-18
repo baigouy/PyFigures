@@ -166,6 +166,10 @@ _KIND_KEYS = {"image": _IMAGE_KEYS, "glob": _IMAGE_KEYS - _SINGLE_PANEL_ONLY,
               "colorbar": _COLORBAR_KEYS, "script": _SCRIPT_KEYS,
               "equation": _EQUATION_KEYS, "tex": _TEX_KEYS}
 _DEFAULT_KEYS = (_IMAGE_KEYS | _PLOT_KEYS) - _SINGLE_PANEL_ONLY - {"title"}
+# defaults meant for data panels (plot, seaborn, table) only: image kinds have keys of the same name with
+# another meaning (montage columns = its grid, split / merge colors = channel colours)
+_DATA_KINDS = ("plot", "seaborn", "table")
+_PLOT_ONLY_DEFAULTS = _PLOT_KEYS - _IMAGE_KEYS
 _ROW_KEYS = {"panels", "orientation", "spacing", "labels", "labels_position",
              "labels_orientation", "side_label", "side_label_position"}
 _CROP_KEYS = {"left", "right", "top", "bottom"}
@@ -879,7 +883,7 @@ def _check_row_opts(opts, n_panels, where):
             raise RecipeError(f"{where}: orientation must be X (a row: side by side) or Y "
                               f"(a column: stacked), not {opts['orientation']!r}")
     if "spacing" in opts and (not _is_int(opts["spacing"]) or opts["spacing"] < 0):
-        raise RecipeError(f"{where}: spacing must be a non-negative integer (pixels)")
+        raise RecipeError(f"{where}: spacing must be a non-negative integer (points: canvas units, 72 per inch)")
     if "labels" in opts:
         labels = opts["labels"]
         if isinstance(labels, list):
@@ -1013,9 +1017,10 @@ def _check_top(recipe, base):
         src = _resolve(base, recipe["template"])
         if not src.lower().endswith(".pyf") or not os.path.isfile(src):
             raise RecipeError(f"template: .pyf not found: {src}")
-        if "rows" in recipe or "panels" in recipe:
+        if "rows" in recipe or "panels" in recipe or "layout" in recipe:
+            # 'layout' was silently ignored with a template (review 2026-12-17)
             raise RecipeError("a template recipe fills the template's slots: give 'fill', "
-                              "not 'rows' / 'panels'")
+                              "not 'rows' / 'panels' / 'layout' (the template is the layout)")
         if not isinstance(recipe.get("fill"), list) or not recipe["fill"]:
             raise RecipeError("'template' needs 'fill': the image files for its slots, in order")
     elif "fill" in recipe:
@@ -1201,7 +1206,7 @@ def _plan(recipe: dict, recipe_path: str) -> dict:
 
     spacing = recipe.get("spacing", 3)
     if not _is_int(spacing) or spacing < 0:
-        raise RecipeError(f"'spacing' must be a non-negative integer (pixels), got {spacing!r}")
+        raise RecipeError(f"'spacing' must be a non-negative integer (points: canvas units, 72 per inch), got {spacing!r}")
     # a template carries its own letters: only re-letter when asked
     letter_panels = _bool_key(recipe, "letter_panels", "template" not in recipe)
     allow_scripts = _bool_key(recipe, "allow_scripts", False)
@@ -1267,7 +1272,10 @@ def _plan(recipe: dict, recipe_path: str) -> dict:
                 panel = {"image": panel}          # `- [wt.tif, ko.tif]` shorthand
             _check_not_options_only(panel, row[c - 1] if c else None, where)
             kind = _panel_kind(panel, where)
-            merged = {k: v for k, v in defaults.items() if k in _KIND_KEYS[kind]}
+            # a data-panel default (columns, colors...) is for data panels: it set a
+            # montage's grid and split / merge channel colours too (review 2026-12-17)
+            merged = {k: v for k, v in defaults.items() if k in _KIND_KEYS[kind]
+                      and (k not in _PLOT_ONLY_DEFAULTS or kind in _DATA_KINDS)}
             merged.update({k: v for k, v in panel.items() if k != kind})
             _normalise_panel_opts(merged, where)
             if "crop" in merged:
@@ -1735,7 +1743,7 @@ def _add_derived_panels(M, out, gp, i, opts, step):
     return w, added
 
 
-def _export(M, out, spec, base):
+def _export(M, out, spec, base, figure_dpi=300):
     """One entry of 'exports'; returns (path, warnings)."""
     if isinstance(spec, str):
         spec = {"format": spec}
@@ -1745,7 +1753,8 @@ def _export(M, out, spec, base):
     target = _resolve(base, spec["path"]) if "path" in spec else stem + suffix
     if os.path.dirname(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
-    dpi = spec.get("dpi", 300)
+    # the recipe's own dpi when the export gives none (it was always 300, review 2026-12-17)
+    dpi = spec.get("dpi", figure_dpi)
     step = f"export {fmt}"
     if kind == "figure":
         res = M.export_figure(out, target, dpi=dpi)
@@ -1841,6 +1850,10 @@ def _fill_template(M, out, template, files):
     """Copy *template* to *out* and put *files* in its slots, in order;
     returns (n_filled, warnings)."""
     import shutil
+    if os.path.normcase(os.path.abspath(template)) == os.path.normcase(os.path.abspath(out)):
+        # copyfile raised SameFileError, and filling it would destroy the template
+        raise RecipeError(f"template and output are the same file ({os.path.basename(out)}): "
+                          "give the figure another 'output' name, so the template stays reusable")
     shutil.copyfile(template, out)
     # drop the sidecars of a previous build (as create_figure does)
     for ext in (".caption.json", ".stats.json", ".alttext.json", ".sources.json", ".target.json"):
@@ -1941,20 +1954,24 @@ def _arrange_layout(out, plan):
             return leaf[node["id"]]
         if t in ("row", "col"):
             return group("X" if t == "row" else "Y", [build(k) for k in node["children"]])
-        from pyfigures.layout_formula import grid_cells
-        cells = grid_cells(node)
-        ratios = [a for a in (aspect(leaf[p]) for r in cells for p in r) if a]
+        # the grid's rows and their cells as written: a cell may be a nested group
+        # ("[(a/b), c/d, e]": a over b in the first cell). grid_cells flattened it, so a
+        # and b came out side by side (review 2026-12-17)
+        inner = node["children"][0]
+        grid_rows = inner["children"] if inner["type"] == "col" else [inner]
+        cells = [r["children"] if r["type"] == "row" else [r] for r in grid_rows]
+        singles = [c["id"] for r in cells for c in r if c["type"] == "panel"]
+        ratios = [a for a in (aspect(leaf[p]) for p in singles) if a]
         if ratios:
             target = Counter(round(a, 2) for a in ratios).most_common(1)[0][0]
-            for r in cells:
-                for p in r:
-                    if leaf[p].tag == "Image2D":
-                        w = _crop_to_aspect(leaf[p], target, p)
-                    else:
-                        w = f"grid: panel {p!r} is not a single image: kept its own size"
-                    if w:
-                        warnings.append(w)
-        rows = [group("X", [leaf[p] for p in r]) for r in cells]
+            for p in singles:
+                if leaf[p].tag == "Image2D":
+                    w = _crop_to_aspect(leaf[p], target, p)
+                else:
+                    w = f"grid: panel {p!r} is not a single image: kept its own size"
+                if w:
+                    warnings.append(w)
+        rows = [group("X", [build(c) for c in r]) for r in cells]
         return rows[0] if len(rows) == 1 else group("Y", rows)
 
     def as_top(el):
@@ -2402,7 +2419,7 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
 
     exported = []
     for spec in plan["exports"]:
-        target, w = _export(M, out, spec, base)
+        target, w = _export(M, out, spec, base, plan.get("dpi", 300))
         warnings += w
         exported.append(target)
 

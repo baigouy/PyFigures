@@ -29,7 +29,8 @@ CONTRACT = __doc__.split("Check a script")[0].strip()
 def check_script(script: str, file_path: str | None = None) -> dict:
     """Run *script* as PyFigures runs a panel's script. Returns {'ok', 'kind' ('figure' |
     'image' | 'file'), 'size' ('w x h in' or 'w x h px'), 'error', 'log'}."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from pyfigures.offscreen import use_offscreen
+    use_offscreen()        # offscreen WITH the system fonts (a bare setdefault left Windows with none)
     import matplotlib.pyplot as plt
     import numpy as np
     try:
