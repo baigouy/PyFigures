@@ -20,11 +20,7 @@ class Recovery:
         path = self.folder / f'revision_{s.revision:06d}.pyf'
         try:
             w._save_state_to_file(str(path))
-            base = str(path.with_suffix(''))
-            w._copy_sidecars(w._sidecar_base(), base)
-            staged = s.runtime / ('original_' + s.id) / 'current.pyf'
-            if staged.exists():
-                w._copy_sidecars(str(staged.with_suffix('')), base)
+            s.copy_sidecars_to(str(path.with_suffix('')))
             manifest = {'session_id': s.id, 'revision': s.revision, 'snapshot': str(path),
                         'source_path': w.current_file, 'unsaved': w._dirty,
                         'created_at': datetime.now(timezone.utc).isoformat(),

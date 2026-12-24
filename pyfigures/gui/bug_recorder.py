@@ -105,7 +105,8 @@ def dialog_values(dlg) -> list:
             if not hasattr(w, "isVisible") or not w.isVisible():
                 continue
             if isinstance(w, QLineEdit) and not isinstance(w.parent(), (QAbstractSpinBox, QComboBox)):
-                out.append({"type": "line", "label": _label_of(w), "value": w.text()})
+                hidden = w.echoMode() != QLineEdit.EchoMode.Normal      # a password, an API key
+                out.append({"type": "line", "label": _label_of(w), "value": "(hidden)" if hidden else w.text()})
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
                 out.append({"type": "spin", "label": _label_of(w), "value": w.value()})
             elif isinstance(w, QComboBox):

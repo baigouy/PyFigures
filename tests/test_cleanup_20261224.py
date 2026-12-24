@@ -46,7 +46,8 @@ def test_folders_made_here_go_at_exit():
 def test_only_old_folders_pyfigures_made_are_removed(tmp_path):
     temp, live = tmp_path / "temp", tmp_path / "live"
     gone = [_folder(temp, "pyf_style_ab12cd34", 8), _folder(live, "transaction_0123", 15),
-            _folder(live, "original_0123", 15), _folder(live / "recovery", "session-old", 61)]
+            _folder(live, "original_0123", 15), _folder(live / "recovery", "session-old", 61),
+            _folder(live, "annotation_0123", 15), _folder(live / "assistant_actions", "0123", 15)]
     kept = [_folder(temp, "pyf_style_zz12cd34", 2),            # recent
             _folder(temp, "pyf_style_my_results", 400),        # not a name mkdtemp makes
             _folder(temp, "pyf_mine_ab12cd34", 400), _folder(temp, "photos", 400),
@@ -57,7 +58,7 @@ def test_only_old_folders_pyfigures_made_are_removed(tmp_path):
     backup = live / "restore_before_ab.pyf"
     backup.write_text("x")
     _old(backup, 61)
-    assert T.clean_old(temp, live) == 5
+    assert T.clean_old(temp, live) == 7
     assert not any(p.exists() for p in gone + [backup])
     assert all(p.exists() for p in kept + [in_use])
 

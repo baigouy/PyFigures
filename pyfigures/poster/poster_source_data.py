@@ -43,7 +43,15 @@ def export_poster_source_data(canvas, poster_path, out_dir, dpi=300):
     *out_dir*. Mutates the given canvas's shape/background paths in place
     (it's expected to be a throwaway instance created just for this export,
     never saved back over the original poster/album file). Returns a dict
-    summarising what was written."""
+    summarising what was written. When *out_dir* is the poster's own folder,
+    the bundle goes in a <name>_source_data folder inside it: its copy of the
+    document has the poster's name and replaced the original."""
+    doc_ext = 'pyfalbum' if canvas.suggested_filetype() == 'pyfalbum' else 'pyfposter'
+    stem = os.path.splitext(os.path.basename(poster_path))[0]
+    doc_name = f'{stem}.{doc_ext}'
+    if os.path.normcase(os.path.realpath(out_dir)) == \
+            os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(poster_path)))):
+        out_dir = os.path.join(out_dir, f'{stem}_source_data')
     images_dir = os.path.join(out_dir, 'images')
     os.makedirs(images_dir, exist_ok=True)
     used_names = set()
@@ -90,8 +98,6 @@ def export_poster_source_data(canvas, poster_path, out_dir, dpi=300):
             shape.path = dest
             manifest.append(entry)
 
-    doc_ext = 'pyfalbum' if canvas.suggested_filetype() == 'pyfalbum' else 'pyfposter'
-    doc_name = os.path.splitext(os.path.basename(poster_path))[0] + f'.{doc_ext}'
     doc_path = os.path.join(out_dir, doc_name)
     canvas.file_path = None
     canvas.save(doc_path, filetype=doc_ext)

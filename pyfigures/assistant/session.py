@@ -29,6 +29,10 @@ KEPT_ANSWERS = 100          # answers kept for a repeated request ID (the IDs al
 _FORGOTTEN = object()
 
 
+def _same_path(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
 # operations that change the figure (and may read many images) run on the GUI
 # thread: without a sign the window looked frozen for seconds (16 images: 7 s, 2026-11-16)
 # batched removals run last address first (see original_tool)
@@ -115,6 +119,14 @@ class Session:
         self.runtime = STATE
         self.recovery = Recovery(self, recovery_dir or STATE)
         window._live_session = self
+        self._sidecars_seen = None
+        # sharing stopped and started again before a save: the chat's unsaved text goes on
+        previous = getattr(window, '_chat_sidecars', None)
+        if previous is not None and previous._sidecars_seen is not None:
+            Path(self._staged_base()).parent.mkdir(parents=True, exist_ok=True)
+            window._copy_sidecars(previous._staged_base(), self._staged_base())
+            self._sidecars_seen = previous._sidecars_seen
+        window._chat_sidecars = self          # kept after sharing stops: Save still needs it
         from .pointer_context import PointerContext
         self.pointer = PointerContext(self)
         self.timer = QTimer(window)
@@ -161,8 +173,53 @@ class Session:
         except Exception as exc:
             self.recovery.error = str(exc)
 
+    # Caption, statistics, alt text and target written by the chat wait in a working copy
+    # (<runtime>/original_<id>/current.*) until the figure is saved.
+    def _staged_base(self):
+        return str(self.runtime / ('original_' + self.id) / 'current')
+
+    def _read_sidecars(self, base):
+        return {ext: Path(base + ext).read_bytes() if os.path.isfile(base + ext) else None
+                for ext in self.window._SIDECAR_EXTS}
+
+    def _sidecars_match(self, base):
+        """The working copy belongs to the figure at *base*, as its files are now."""
+        self._sidecars_seen = (_same_path(base), self._read_sidecars(base))
+
+    def refresh_sidecars(self, base=None, start=False):
+        """Bring in the working copy what changed beside the figure since it was read: a
+        caption typed in the window, or another figure opened (its old text was used for
+        both). Text the chat wrote and nobody changed since stays."""
+        if self._sidecars_seen is None and not start:
+            return
+        base, staged = base or self.window._sidecar_base(), self._staged_base()
+        if _same_path(base) == _same_path(staged):
+            return                                    # an edit is running on the working copy
+        now = self._read_sidecars(base)
+        seen_base, seen = self._sidecars_seen or (None, {})
+        for ext, data in now.items():
+            if _same_path(base) != seen_base or data != seen.get(ext):
+                if data is None:
+                    Path(staged + ext).unlink(missing_ok=True)
+                else:
+                    Path(staged + ext).write_bytes(data)
+        self._sidecars_seen = (_same_path(base), now)
+
+    def copy_sidecars_to(self, dst_base, base=None, becomes_figure=False):
+        """The figure's sidecars, with what the chat wrote, copied beside *dst_base*.
+        *base*: where they are now (default: the window's figure); *becomes_figure*: the
+        window then works on *dst_base* (Save, Save As)."""
+        base = base or self.window._sidecar_base()
+        self.refresh_sidecars(base)
+        self.window._copy_sidecars(base, dst_base)
+        if self._sidecars_seen is not None:
+            self.window._copy_sidecars(self._staged_base(), dst_base)
+            if becomes_figure:
+                self._sidecars_match(dst_base)
+
     def sync(self):
         w = self.window
+        self.refresh_sidecars()
         w._flush_pending_checkpoints()
         w.paint.EZFIG_panel.repaint()
         data = object_to_xml(list(w.paint.EZFIG_panel.shapes_to_draw) + [w.serializable_font], is_list=True)
@@ -790,10 +847,7 @@ class Session:
         destination.parent.mkdir(parents=True, exist_ok=True)
         w = self.window
         w._save_state_to_file(str(destination))
-        w._copy_sidecars(w._sidecar_base(), str(destination.with_suffix('')))
-        staged = STATE / ('original_' + self.id) / 'current.pyf'
-        if staged.exists():
-            w._copy_sidecars(str(staged.with_suffix('')), str(destination.with_suffix('')))
+        self.copy_sidecars_to(str(destination.with_suffix('')), becomes_figure=save_as)
         import xml.etree.ElementTree as ET
         ET.parse(destination)
         if save_as:
@@ -836,6 +890,7 @@ class Session:
             w._save_state_to_file(str(staged / 'current.pyf'))
             if w.save_state(show_popup=False) is None:
                 raise RuntimeError('Could not checkpoint recovered figure')
+            self._sidecars_match(w._sidecar_base())      # the restored ones are kept
             w._mark_dirty()
         except Exception:
             w.reload_state(str(backup), append=False, skip_add_to_stack=True)
@@ -884,10 +939,8 @@ class Session:
         folder = STATE / ('original_' + self.id)
         folder.mkdir(exist_ok=True)
         path = folder / 'current.pyf'
-        first = not path.exists()
         w._save_state_to_file(str(path))
-        if first:
-            w._copy_sidecars(w._sidecar_base(), str(path.with_suffix('')))
+        self.refresh_sidecars(start=True)
         before = path.read_bytes()
         backup = folder / 'before.pyf'
         backup.write_bytes(before)

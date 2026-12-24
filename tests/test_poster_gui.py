@@ -940,7 +940,7 @@ def test_drop_pyf_is_flattened_and_tagged(canvas, monkeypatch, photos, tmp_path)
 def test_drop_pyf_render_failure_is_reported(canvas, monkeypatch, tmp_path, messages):
     from pyfigures.poster import poster_canvas
     pyf = tmp_path / "broken.pyf"
-    pyf.write_text("x", encoding="utf-8")
+    pyf.write_text("<x/>", encoding="utf-8")
 
     def boom(path, dpi=300, parent=None):
         raise RuntimeError("render exploded")

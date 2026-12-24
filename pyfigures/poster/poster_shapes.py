@@ -15,19 +15,39 @@ import math
 import os
 
 from qtpy.QtCore import QRectF, QPointF, Qt
-from qtpy.QtGui import QPixmap, QTransform, QPolygonF, QPainter, QColor, QPen, QTextDocument, QFontMetricsF
+from qtpy.QtGui import (QPixmap, QImageReader, QTransform, QPolygonF, QPainter, QColor, QPen, QTextDocument,
+                        QFontMetricsF)
 
 _QT_OR_NOT_IMAGES = {'.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.svg', '.ico',
                      '.csv', '.tsv', '.txt', '.json', '.yaml', '.yml', '.xml', '.html', '.md',
                      '.py', '.pyf', '.pyfposter', '.pyfalbum', '.pdf', '.tex', ''}
 
 
-def load_pixmap(path):
+# Qt 6 refuses images above 256 MB once decoded (a 9000 x 8000 px mosaic)
+MAX_IMAGE_MB = 4096
+
+
+def _read_with_qt(path, upright):
+    reader = QImageReader(str(path or ''))
+    reader.setAutoTransform(bool(upright))
+    if not hasattr(QImageReader, 'setAllocationLimit'):      # Qt 5 has no limit
+        return QPixmap.fromImage(reader.read())
+    before = QImageReader.allocationLimit()
+    QImageReader.setAllocationLimit(MAX_IMAGE_MB)
+    try:
+        return QPixmap.fromImage(reader.read())
+    finally:
+        QImageReader.setAllocationLimit(before)
+
+
+def load_pixmap(path, upright=True):
     """The image at *path* as a QPixmap. Files Qt cannot read itself
     (16-bit / 32-bit / float TIFFs, microscopy formats, stacks) are read
     with the figure editor's reader and shown 8-bit over their finite data
-    range (first plane of a stack). A null QPixmap if neither can read it."""
-    pm = QPixmap(path)
+    range (first plane of a stack). A null QPixmap if neither can read it.
+    *upright*: turned as the camera noted (EXIF); False only for documents
+    saved before this was read, whose boxes were made for the raw image."""
+    pm = _read_with_qt(path, upright)
     if not pm.isNull() or not path or not os.path.isfile(path):
         return pm
     ext = os.path.splitext(str(path))[1].lower()
@@ -148,8 +168,9 @@ class PosterImage:
 
     def __init__(self, path, x_mm=0.0, y_mm=0.0, width_mm=80.0, height_mm=60.0, theta=0.0,
                  frame='none', caption=None, group_id=None,
-                 crop_left=0.0, crop_top=0.0, crop_right=0.0, crop_bottom=0.0, source_pyf=None):
+                 crop_left=0.0, crop_top=0.0, crop_right=0.0, crop_bottom=0.0, source_pyf=None, upright=True):
         self.path = path
+        self.upright = upright            # see load_pixmap
         # The original .pyf this image was flattened from (see
         # poster_canvas._render_pyf_to_png), if any — `path` itself is
         # always the rendered PNG actually shown on the page; this is only
@@ -195,7 +216,7 @@ class PosterImage:
         if self.is_template:
             return QPixmap()
         if self._pixmap is None or self._pixmap_path != self.path:
-            self._pixmap = load_pixmap(self.path)
+            self._pixmap = load_pixmap(self.path, self.upright)
             self._pixmap_path = self.path
         return self._pixmap
 
@@ -219,6 +240,7 @@ class PosterImage:
             self.width_mm, self.height_mm = new_w, new_h
             self.set_center_mm(center.x(), center.y())
         self.path = image_path
+        self.upright = True
         self._pixmap = None
         self._pixmap_path = None
 
@@ -389,8 +411,9 @@ class PosterBackground:
     MIN_ZOOM = 1.0
     MAX_ZOOM = 6.0
 
-    def __init__(self, path, zoom=1.0, pan_x_frac=0.5, pan_y_frac=0.5):
+    def __init__(self, path, zoom=1.0, pan_x_frac=0.5, pan_y_frac=0.5, upright=True):
         self.path = path
+        self.upright = upright            # see load_pixmap
         self.zoom = min(max(zoom, self.MIN_ZOOM), self.MAX_ZOOM)
         self.pan_x_frac = min(max(pan_x_frac, 0.0), 1.0)
         self.pan_y_frac = min(max(pan_y_frac, 0.0), 1.0)
@@ -399,7 +422,7 @@ class PosterBackground:
 
     def pixmap(self):
         if self._pixmap is None or self._pixmap_path != self.path:
-            self._pixmap = load_pixmap(self.path)
+            self._pixmap = load_pixmap(self.path, self.upright)
             self._pixmap_path = self.path
         return self._pixmap
 

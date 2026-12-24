@@ -103,6 +103,8 @@ def _write_page_shapes(parent_elem, background, shapes_to_draw, doc_dir=None):
             'pan_x_frac': repr(background.pan_x_frac),
             'pan_y_frac': repr(background.pan_y_frac),
         }
+        if background.upright:         # absent = saved before EXIF turns were read
+            bg_attrs['upright'] = '1'
         rel = _rel(background.path, doc_dir)
         if rel:
             bg_attrs['rel_path'] = rel
@@ -133,6 +135,8 @@ def _write_page_shapes(parent_elem, background, shapes_to_draw, doc_dir=None):
             'frame': getattr(shape, 'frame', 'none'),
         }
         if not shape.is_template:
+            if shape.upright:
+                attrs['upright'] = '1'
             rel = _rel(shape.path, doc_dir)
             if rel:
                 attrs['rel_path'] = rel
@@ -165,6 +169,7 @@ def _read_page_shapes(parent_elem, doc_dir=None):
                 zoom=float(child.get('zoom', 1.0)),
                 pan_x_frac=float(child.get('pan_x_frac', 0.5)),
                 pan_y_frac=float(child.get('pan_y_frac', 0.5)),
+                upright=child.get('upright') == '1',
             )
         elif child.tag == 'Text':
             shapes_to_draw.append(PosterText(
@@ -196,6 +201,7 @@ def _read_page_shapes(parent_elem, doc_dir=None):
                 crop_right=float(child.get('crop_right', 0.0)),
                 crop_bottom=float(child.get('crop_bottom', 0.0)),
                 source_pyf=_resolve(child.get('source_pyf'), child.get('source_pyf_rel'), doc_dir),
+                upright=child.get('upright') == '1',
             ))
     return background, shapes_to_draw
 

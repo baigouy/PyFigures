@@ -31,6 +31,9 @@ from pyfigures.poster.poster_shapes import (
 )
 from pyfigures.poster.poster_align import compute_snaps
 from pyfigures import temp_folders as _temp_folders
+from batoolset.tools.logger import TA_logger
+
+logger = TA_logger()
 
 ROTATE_HANDLE_RADIUS_PX = 6
 RESIZE_HANDLE_SIZE_PX = 7
@@ -38,6 +41,7 @@ SNAP_THRESHOLD_MM = 1.2  # relaxed from 3.0 — that felt too sticky when moving
 ROTATE_SNAP_DEGREES = 15.0
 DEFAULT_ZOOM_SCALE = 3.0  # px/mm
 MIN_IMAGE_SIZE_MM = 10.0
+MIN_TEXT_SIZE_MM = 2.0  # a line of A4 body text is 4.5 mm high
 MIN_CROP_VISIBLE_FRAC = 0.15  # a crop drag can never hide more than 85% of an axis
 _OPPOSITE_CORNER = {'tl': 'br', 'tr': 'bl', 'bl': 'tr', 'br': 'tl'}
 
@@ -75,12 +79,37 @@ def _pyf_render_path(pyf_path):
     return os.path.join(PYF_RENDER_CACHE_DIR, f'{base}__{digest}.png')
 
 
+_may_render = None         # set by asking_about_scripts only: exports without a window never ask
+
+
+@contextlib.contextmanager
+def asking_about_scripts(parent):
+    """GUI only: while it lasts, a figure holding scripts that PyFigures did not write is drawn
+    only after the question of _figure_scripts_allowed (a poster someone sent ran them at its
+    first export). No keeps the figure's stored picture."""
+    global _may_render
+    refused, before = set(), _may_render
+
+    def allowed(pyf_path):
+        key = os.path.abspath(pyf_path)
+        if key not in refused and not _figure_scripts_allowed(key, parent=parent):
+            refused.add(key)
+        return key not in refused
+    _may_render = allowed
+    try:
+        yield allowed
+    finally:
+        _may_render = before
+
+
 def _render_pyf_subprocess(pyf_path, out_path, dpi, timeout=120, crop=None):
     """The actual offscreen-Qt-subprocess render call (pyfigures.gui.
     render_headless), shared by _render_pyf_to_png (drop/Add-image flatten,
     cached, with a progress dialog) and _render_pyf_for_print (print-ready
     export's on-the-fly high-res re-render, no cache, no dialog). *crop*
     (.qpic only): left, top, right, bottom fractions clipped away."""
+    if _may_render is not None and not _may_render(pyf_path):
+        raise PermissionError('its panel scripts were not allowed to run')
     cmd = [sys.executable, '-m', 'pyfigures.gui.render_headless', pyf_path, out_path, '--dpi', str(dpi)]
     if crop is not None:
         cmd += ['--crop', ','.join(f'{float(v):.6f}' for v in crop)]
@@ -206,6 +235,31 @@ def embed_svg_figures(text, embeds):
     return text
 
 
+def _figure_scripts_allowed(pyf_path, parent=None):
+    """GUI only: may the panel scripts of this .pyf run? Rendering it runs them. Same rule
+    and question as opening it in the figure editor (pyfigures.script_trust)."""
+    from pyfigures import script_trust
+    try:
+        with open(pyf_path, encoding='utf-8') as f:
+            scripts = script_trust.untrusted(f.read())
+    except OSError:
+        return True                    # the render reports the missing / unreadable file
+    except UnicodeDecodeError:
+        scripts = ['<unreadable figure>']                # cannot tell: ask
+    if not scripts:
+        return True
+    reply = QMessageBox.warning(
+        parent, 'Security Warning',
+        f'{os.path.basename(pyf_path)} contains {len(scripts)} panel script(s) that PyFigures did '
+        'not write. Drawing it in the poster runs them on this computer, with your rights, now and '
+        'each time the poster is exported.\n\nOnly allow it if you trust where it comes from. Allow it?',
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+    if reply != QMessageBox.Yes:
+        return False
+    script_trust.accept(scripts)
+    return True
+
+
 def _render_pyf_to_png(pyf_path, dpi=PYF_RENDER_DPI, parent=None):
     """Flatten a .pyf scientific figure to a plain PNG so the poster canvas
     can treat it exactly like any other photo from then on — freely
@@ -239,6 +293,14 @@ def _render_pyf_to_png(pyf_path, dpi=PYF_RENDER_DPI, parent=None):
     return out_path
 
 
+def _begin_pdf(painter, writer, path):
+    """Start painting a PDF; Qt only returns False when the file cannot be written, and the
+    old file then passed for the new one."""
+    if not painter.begin(writer):
+        raise OSError(f'could not write {path}: close it in the program that shows it '
+                      '(a PDF viewer), or choose another name or folder')
+
+
 def _clone_shape(shape):
     """An independent copy of a PosterImage/PosterText — used by
     duplicate_page(). Rebuilt via each class's own constructor (not
@@ -253,7 +315,7 @@ def _clone_shape(shape):
                        frame=shape.frame, caption=shape.caption, group_id=shape.group_id,
                        crop_left=shape.crop_left, crop_top=shape.crop_top,
                        crop_right=shape.crop_right, crop_bottom=shape.crop_bottom,
-                       source_pyf=shape.source_pyf)
+                       source_pyf=shape.source_pyf, upright=shape.upright)
 
 
 def _rect_corner(rect, corner):
@@ -374,6 +436,7 @@ class PosterCanvas(QWidget):
         self._resize_state = None  # dict captured at the start of a corner resize/crop drag
         self._crop_pan_state = None  # dict captured at the start of a Ctrl+drag crop-pan
         self._guides = []
+        self._export_warnings = []
 
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
@@ -642,7 +705,8 @@ class PosterCanvas(QWidget):
         if src.background is not None:
             new_page.background = PosterBackground(
                 src.background.path, zoom=src.background.zoom,
-                pan_x_frac=src.background.pan_x_frac, pan_y_frac=src.background.pan_y_frac)
+                pan_x_frac=src.background.pan_x_frac, pan_y_frac=src.background.pan_y_frac,
+                upright=src.background.upright)
         new_page.shapes_to_draw = [_clone_shape(s) for s in src.shapes_to_draw]
         self.pages.insert(index + 1, new_page)
         self.goto_page(index + 1)
@@ -710,7 +774,7 @@ class PosterCanvas(QWidget):
                 for i, page in enumerate(self.pages):
                     writer.setPageSize(QPageSize(QSizeF(page.width_mm, page.height_mm), QPageSize.Millimeter))
                     if i == 0:
-                        painter.begin(writer)
+                        _begin_pdf(painter, writer, path)
                     else:
                         writer.newPage()
                     self.current_page_index = i
@@ -780,6 +844,21 @@ class PosterCanvas(QWidget):
                 if isinstance(shape, PosterImage) and shape.source_pyf and os.path.isfile(shape.source_pyf):
                     yield shape
 
+    def _note_picture_used(self, pyf_path, why):
+        """An export draws this figure from its stored 300-dpi picture instead of a fresh
+        render: logged, and told to the person (take_export_warnings)."""
+        why = str(why).strip() or type(why).__name__
+        logger.warning(f'poster export: {pyf_path} could not be rendered again, its stored picture is used: {why}')
+        name, reason = os.path.basename(pyf_path), why.splitlines()[-1][:200]
+        text = f'{name} is exported as a {PYF_RENDER_DPI}-dpi picture: it could not be drawn again ({reason})'
+        if text not in self._export_warnings:
+            self._export_warnings.append(text)
+
+    def take_export_warnings(self):
+        """What the last export(s) could not do as asked, once."""
+        found, self._export_warnings = self._export_warnings, []
+        return found
+
     @contextlib.contextmanager
     def _vector_pyf_images(self, pages, kind='pdf'):
         """Vector (PDF/SVG) export only: every image flattened from a .pyf
@@ -826,8 +905,11 @@ class PosterCanvas(QWidget):
                             renderer = SvgFigureEmbed(out, len(self._svg_embeds))
                             self._svg_embeds.append(renderer)
                         rendered[key] = renderer if renderer.isValid() else None
-                    except Exception:
+                        if rendered[key] is None:
+                            self._note_picture_used(shape.source_pyf, 'the vector drawing is empty')
+                    except Exception as e:
                         rendered[key] = None
+                        self._note_picture_used(shape.source_pyf, e)
                 if rendered[key] is not None:
                     shape._vector = rendered[key]
                     touched.append(shape)
@@ -874,9 +956,10 @@ class PosterCanvas(QWidget):
                 os.close(fd)
                 try:
                     _render_pyf_subprocess(shape.source_pyf, tmp_png, new_dpi)
-                except Exception:
+                except Exception as e:
                     if os.path.isfile(tmp_png):
                         os.remove(tmp_png)
+                    self._note_picture_used(shape.source_pyf, e)
                     continue  # fall back to the cached flatten rather than fail the export
                 saved.append((shape, shape.path))
                 shape.path = tmp_png
@@ -1025,6 +1108,23 @@ class PosterCanvas(QWidget):
 
     def zoom_reset(self):
         self.set_zoom(DEFAULT_ZOOM_SCALE)
+
+    def set_document_page_size_mm(self, width_mm, height_mm):
+        """The size of ONE physical page, for the page-size picker: a spread is two of them
+        wide, and in an album (one book) every page changes together."""
+        if not self.album_mode:
+            w = width_mm * 2.0 if self.current_page.kind == 'spread' else width_mm
+            self.set_page_size_mm(w, height_mm)
+            return
+        if width_mm <= 0 or height_mm <= 0:
+            raise ValueError('page width and height must be positive')
+        for page in self.pages:
+            page.width_mm = width_mm * 2.0 if page.kind == 'spread' else width_mm
+            page.height_mm = height_mm
+        self.base_page_width_mm, self.base_page_height_mm = width_mm, height_mm
+        self._resize_to_page()
+        self.update()
+        self._push_undo_checkpoint()
 
     def set_page_size_mm(self, width_mm, height_mm):
         if width_mm <= 0 or height_mm <= 0:
@@ -1478,21 +1578,24 @@ class PosterCanvas(QWidget):
         anchor = state['anchor']
 
         # The anchor (opposite corner) never moves; the dragged corner is
-        # clamped to stay at least MIN_IMAGE_SIZE_MM past it on each axis —
+        # clamped to stay at least the minimum size past it on each axis —
         # keyed off the anchor's own coordinate (not a sorted min/max, which
         # would silently invert the box if the drag crosses over the anchor).
+        # A box already smaller than the minimum keeps its size, it does not jump up to it.
+        smallest = MIN_TEXT_SIZE_MM if isinstance(shape, PosterText) else MIN_IMAGE_SIZE_MM
+        min_w, min_h = min(smallest, state['w0']), min(smallest, state['h0'])
         if corner[1] == 'l':  # dragging the left side; right edge is anchored
             new_right = anchor.x()
-            new_left = min(point.x(), new_right - MIN_IMAGE_SIZE_MM)
+            new_left = min(point.x(), new_right - min_w)
         else:  # dragging the right side; left edge is anchored
             new_left = anchor.x()
-            new_right = max(point.x(), new_left + MIN_IMAGE_SIZE_MM)
+            new_right = max(point.x(), new_left + min_w)
         if corner[0] == 't':  # dragging the top side; bottom edge is anchored
             new_bottom = anchor.y()
-            new_top = min(point.y(), new_bottom - MIN_IMAGE_SIZE_MM)
+            new_top = min(point.y(), new_bottom - min_h)
         else:  # dragging the bottom side; top edge is anchored
             new_top = anchor.y()
-            new_bottom = max(point.y(), new_top + MIN_IMAGE_SIZE_MM)
+            new_bottom = max(point.y(), new_top + min_h)
 
         # Always keep the original aspect ratio — scale uniformly by
         # whichever axis the drag moved further, so the box follows the
@@ -1529,6 +1632,11 @@ class PosterCanvas(QWidget):
 
         shape.x_mm, shape.y_mm = new_left, new_top
         shape.width_mm, shape.height_mm = new_right - new_left, new_bottom - new_top
+        if state['theta0']:
+            # the box above is in the frame turned around the OLD centre, but a shape is drawn
+            # turned around its own: put the centre where the anchored corner stays in place
+            c = _unrotate_point_mm(shape.center_mm(), state['pivot'], -state['theta0'])
+            shape.set_center_mm(c.x(), c.y())
 
     def _apply_crop_pan_drag(self, mouse_mm):
         """Ctrl+drag on an already-cropped image's body: slide the crop
@@ -1630,6 +1738,8 @@ class PosterCanvas(QWidget):
         resolved, origins, errors = [], {}, []
         for path in paths:
             if os.path.splitext(path)[1].lower() in DROP_PYF_EXTS:
+                if not _figure_scripts_allowed(path, parent=self):
+                    continue
                 try:
                     rendered = _render_pyf_to_png(path, parent=self)
                     resolved.append(rendered)
@@ -2072,7 +2182,8 @@ class PosterCanvas(QWidget):
             writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Unit.Millimeter)
             writer.setResolution(dpi)
             with self._vector_pyf_images([self.current_page]):
-                painter = QPainter(writer)
+                painter = QPainter()
+                _begin_pdf(painter, writer, path)
                 painter.setRenderHint(QPainter.Antialiasing, True)
                 self._paint_content(painter, mm_to_px)
                 painter.end()
@@ -2090,6 +2201,9 @@ class PosterCanvas(QWidget):
             if filetype in ('jpg', 'jpeg'):
                 # JPEG has no alpha: flatten on white, not on black
                 image = image.convertToFormat(QImage.Format_RGB32)
+            # the size printed (files always said 96 dpi); after painting, which reads it
+            image.setDotsPerMeterX(int(round(dpi / 0.0254)))
+            image.setDotsPerMeterY(int(round(dpi / 0.0254)))
             if not image.save(str(path)):
                 raise OSError(f'could not write {path}')
 
@@ -2112,6 +2226,25 @@ class PosterCanvas(QWidget):
         return out
 
     def load(self, path):
+        """Open *path*. A file that cannot be read leaves the open document as it was (it
+        was emptied, and the next Save wrote the blank page over the previous file)."""
+        before = (self.pages, self.current_page_index, self.album_mode,
+                  self.base_page_width_mm, self.base_page_height_mm)
+        try:
+            self._load_pages(path)
+        except Exception:
+            (self.pages, self.current_page_index, self.album_mode,
+             self.base_page_width_mm, self.base_page_height_mm) = before
+            raise
+        self.file_path = str(path)
+        self._undo_redo_init()
+        self._push_undo_checkpoint()
+        self.selected = None
+        self.multi_selected = []
+        self._resize_to_page()
+        self.update()
+
+    def _load_pages(self, path):
         from pyfigures.poster.serialization import load_poster, load_album, sniff_root_tag
         if sniff_root_tag(path) == 'PosterAlbum':
             load_album(self, path)
@@ -2127,10 +2260,3 @@ class PosterCanvas(QWidget):
             load_poster(self, path)
             self.base_page_width_mm = self.pages[0].width_mm
             self.base_page_height_mm = self.pages[0].height_mm
-        self.file_path = str(path)
-        self._undo_redo_init()
-        self._push_undo_checkpoint()
-        self.selected = None
-        self.multi_selected = []
-        self._resize_to_page()
-        self.update()

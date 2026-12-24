@@ -73,9 +73,7 @@ def review_live(session,arguments):
     with tempfile.TemporaryDirectory(prefix='quality_',dir=session.runtime) as folder:
         target=Path(folder)/'snapshot.pyf'
         session.window._save_state_to_file(str(target))
-        session.window._copy_sidecars(session.window._sidecar_base(),str(target.with_suffix('')))
-        current=session.runtime/('original_'+session.id)/'current'
-        session.window._copy_sidecars(str(current),str(target.with_suffix('')))
+        session.copy_sidecars_to(str(target.with_suffix('')))
         if not arguments and not _stored_target(str(target)):
             raise ValueError(NO_TARGET)
         result=review_file(target,arguments)

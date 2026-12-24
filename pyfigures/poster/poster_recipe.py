@@ -366,6 +366,9 @@ def build_from_plan(plan, canvas=None):
         os.makedirs(os.path.dirname(plan['web']) or '.', exist_ok=True)
         canvas.export_album_web(plan['web'])
         result['web'] = plan['web']
+    warnings = canvas.take_export_warnings()
+    if warnings:
+        result['warnings'] = warnings
     return result
 
 

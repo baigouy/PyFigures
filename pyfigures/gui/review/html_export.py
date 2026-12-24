@@ -107,13 +107,19 @@ def load_sidecar_comments(pyf_path: str) -> list:
 
 def save_sidecar_comments(pyf_path: str, comments: list):
     path = sidecar_path(pyf_path)
+    if os.path.exists(path):
+        try:
+            json.loads(Path(path).read_text(encoding="utf-8"))
+        except ValueError:        # read as "no comments": keep the damaged file, it may be repaired
+            os.replace(path, path + ".damaged")
     Path(path).write_text(json.dumps({"comments": comments}, indent=2), encoding="utf-8")
 
 
 def merge_comments(existing: list, incoming: list) -> list:
     """Append incoming comments that aren't already present (by x/y/text/author/ts)."""
     def key_of(c):      # a whole-figure comment has no position
-        return (round(c.get("x") or 0, 4), round(c.get("y") or 0, 4), c.get("text", ""), c.get("ts", ""))
+        return (round(c.get("x") or 0, 4), round(c.get("y") or 0, 4), c.get("text", ""),
+                c.get("author", ""), c.get("ts", ""))
     seen = {key_of(c) for c in existing}
     merged = list(existing)
     for c in incoming:

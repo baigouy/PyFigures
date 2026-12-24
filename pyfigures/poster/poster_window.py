@@ -23,7 +23,7 @@ from qtpy.QtGui import QKeySequence, QPalette, QIcon, QPixmap, QPainter
 from batoolset.icons.tools import get_icon
 from pyfigures.gui.theme import resolve_theme
 from pyfigures.gui.user_prefs import load_theme
-from pyfigures.poster.poster_canvas import PosterCanvas, _MmToPx
+from pyfigures.poster.poster_canvas import PosterCanvas, _MmToPx, asking_about_scripts
 from pyfigures.poster.poster_shapes import TEXT_STYLE_PRESETS, TEXT_STYLE_ORDER
 
 from pyfigures.poster.page_presets import PAGE_PRESETS
@@ -358,7 +358,7 @@ class PosterWindow(QMainWindow):
     def _on_page_preset_changed(self, name):
         if name in PAGE_PRESETS:
             w, h = PAGE_PRESETS[name]
-            self.canvas.set_page_size_mm(w, h)
+            self.canvas.set_document_page_size_mm(w, h)
             self._refresh_page_list()
 
     def _reload_toolbar_icons(self, theme_name):
@@ -538,6 +538,8 @@ class PosterWindow(QMainWindow):
 
     def _sync_page_size_combo(self):
         w, h = self.canvas.page_width_mm, self.canvas.page_height_mm
+        if self.canvas.current_page.kind == 'spread':
+            w /= 2.0                       # two pages of the size shown
         match = next((name for name, (pw, ph) in PAGE_PRESETS.items()
                      if abs(pw - w) < 0.01 and abs(ph - h) < 0.01), 'Custom')
         self.page_combo.blockSignals(True)
@@ -621,7 +623,9 @@ class PosterWindow(QMainWindow):
         """Add a .pyf scientific figure: shown from its flatten, remembered so
         PDF/SVG exports draw it as vectors (also the figure editor's
         Tools > Send this figure to the poster designer). Returns the shape."""
-        from pyfigures.poster.poster_canvas import _render_pyf_to_png
+        from pyfigures.poster.poster_canvas import _figure_scripts_allowed, _render_pyf_to_png
+        if not _figure_scripts_allowed(pyf_path, parent=self):
+            return None
         try:
             png = _render_pyf_to_png(pyf_path, parent=self)
         except Exception as exc:
@@ -724,7 +728,8 @@ class PosterWindow(QMainWindow):
         if plan is not None and not self._refuse_other_designers_file(path, is_album=plan['album']):
             return
         try:
-            result = build_poster_from_recipe(path, canvas=self.canvas)
+            with asking_about_scripts(self):
+                result = build_poster_from_recipe(path, canvas=self.canvas)
         except Exception as exc:
             QMessageBox.critical(self, 'Recipe failed', str(exc))
             self._refresh_page_list()
@@ -733,6 +738,7 @@ class PosterWindow(QMainWindow):
         self._refresh_page_list()
         self._update_title()
         extra = ''.join(f'\n{k}: {result[k]}' for k in ('render', 'web') if k in result)
+        extra += ''.join(f'\n\n{w}' for w in result.get('warnings', []))
         QMessageBox.information(self, 'Recipe built',
                                 f"{result['page_count']} page(s), {result['image_count']} image(s) → "
                                 f"{result['output']}{extra}")
@@ -750,15 +756,40 @@ class PosterWindow(QMainWindow):
         """Save to the current file (asks for one the first time). Returns
         True when the document was written. A single-page poster that has
         since become an album is saved next to it as .pyfalbum rather than
-        over the .pyfposter (which can only hold one plain page)."""
+        over the .pyfposter (which can only hold one plain page); if that
+        name is already taken by another document, Save As asks for one."""
         path = self.canvas.file_path
         if not path:
             return self.save_poster_as()
         ext = '.' + self.canvas.suggested_filetype()
         if not path.lower().endswith(ext):
-            import os
             path = os.path.splitext(path)[0] + ext
+            if os.path.exists(path):
+                QMessageBox.information(
+                    self, 'Choose a name',
+                    f'With its pages changed, this document is saved as {ext}, but '
+                    f'{os.path.basename(path)} already exists and is another document.')
+                return self.save_poster_as()
         return self._save_to(path)
+
+    def _named(self, path, ext):
+        """*path* with the extension *ext*, or '' when adding it names an existing file the
+        person does not want replaced (the file dialog asked about the bare name only)."""
+        if path.lower().endswith(ext):
+            return path
+        path += ext
+        if os.path.exists(path) and QMessageBox.question(
+                self, 'Replace the file?', f'{path}\n\nalready exists. Replace it?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return ''
+        return path
+
+    def _tell_export_warnings(self):
+        """Figures an export drew from their stored picture: it said nothing."""
+        found = self.canvas.take_export_warnings()
+        if found:
+            QMessageBox.warning(self, 'Exported with pictures', '\n\n'.join(found))
 
     def save_poster_as(self):
         if self.canvas.suggested_filetype() == 'pyfalbum':
@@ -769,10 +800,9 @@ class PosterWindow(QMainWindow):
             path, _ = QFileDialog.getSaveFileName(self, 'Save poster as', '',
                                                   'PyFigures poster (*.pyfposter)')
             ext = '.pyfposter'
+        path = self._named(path, ext) if path else ''
         if not path:
             return False
-        if not path.lower().endswith(ext):
-            path += ext
         return self._save_to(path)
 
     def export_poster(self):
@@ -782,18 +812,17 @@ class PosterWindow(QMainWindow):
         if not path:
             return
         if not os.path.splitext(path)[1]:
-            # no extension typed: the chosen format's; the file dialog asked about
-            # overwriting the bare name only, so ask here
-            path += next((e for e in ('.png', '.jpg', '.tif', '.pdf', '.svg') if e in str(chosen)), '.png')
-            if os.path.exists(path) and QMessageBox.question(
-                    self, 'Replace the file?', f'{path}\n\nalready exists. Replace it?',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            # no extension typed: the chosen format's
+            path = self._named(path, next((e for e in ('.png', '.jpg', '.tif', '.pdf', '.svg')
+                                           if e in str(chosen)), '.png'))
+            if not path:
                 return
         try:
-            self.canvas.save(path)
+            with asking_about_scripts(self):
+                self.canvas.save(path)
         except Exception as exc:
             QMessageBox.critical(self, 'Export failed', f'{path}\n\n{exc}')
+        self._tell_export_warnings()
 
     def export_album(self):
         """Export every page as one multi-page PDF — the whole photo album
@@ -801,18 +830,19 @@ class PosterWindow(QMainWindow):
         which only ever renders the current page. Works for a plain one-page
         document too (a one-page "album")."""
         path, _ = QFileDialog.getSaveFileName(self, 'Export whole document as PDF', '', 'PDF (*.pdf)')
+        path = self._named(path, '.pdf') if path else ''
         if not path:
             return
-        if not path.lower().endswith('.pdf'):
-            path += '.pdf'
         dpi, ok = QInputDialog.getItem(self, 'Export DPI', 'Choose a resolution (DPI):',
                                        ['72', '150', '300', '600'], 2, False)
         if not ok:
             return
         try:
-            self.canvas.export_album_pdf(path, dpi=int(dpi))
+            with asking_about_scripts(self):
+                self.canvas.export_album_pdf(path, dpi=int(dpi))
         except Exception as exc:
             QMessageBox.critical(self, 'Export failed', f'{path}\n\n{exc}')
+        self._tell_export_warnings()
 
     def export_print_ready(self):
         """High-DPI TIFF/EPS (optionally CMYK) or vector PDF/SVG — current
@@ -847,29 +877,32 @@ class PosterWindow(QMainWindow):
             if not out_dir:
                 return
             try:
-                result = self.canvas.export_album_print_ready(out_dir, filetype=fmt,
-                                                               color_mode=color_mode, dpi=dpi)
+                with asking_about_scripts(self):
+                    result = self.canvas.export_album_print_ready(out_dir, filetype=fmt,
+                                                                  color_mode=color_mode, dpi=dpi)
             except Exception as exc:
                 QMessageBox.critical(self, 'Print export failed', str(exc))
                 return
             QMessageBox.information(self, 'Print-ready export',
                                     f"Wrote {len(result['files'])} page(s) to:\n{out_dir}")
+            self._tell_export_warnings()
             return
 
         path, _ = QFileDialog.getSaveFileName(self, 'Export print-ready file', '', f'{fmt.upper()} (*.{ext})')
+        path = self._named(path, f'.{ext}') if path else ''
         if not path:
             return
-        if not path.lower().endswith(f'.{ext}'):
-            path += f'.{ext}'
         try:
-            if whole:
-                self.canvas.export_album_print_ready(path, filetype=fmt, color_mode=color_mode, dpi=dpi)
-            else:
-                self.canvas.export_print_ready(path, filetype=fmt, color_mode=color_mode, dpi=dpi)
+            with asking_about_scripts(self):
+                if whole:
+                    self.canvas.export_album_print_ready(path, filetype=fmt, color_mode=color_mode, dpi=dpi)
+                else:
+                    self.canvas.export_print_ready(path, filetype=fmt, color_mode=color_mode, dpi=dpi)
         except Exception as exc:
             QMessageBox.critical(self, 'Print export failed', str(exc))
             return
         QMessageBox.information(self, 'Print-ready export', f'Wrote:\n{path}')
+        self._tell_export_warnings()
 
     def export_source_data_bundle(self):
         """Consolidate the document into a self-contained folder (see
@@ -880,13 +913,18 @@ class PosterWindow(QMainWindow):
         the document currently open for editing."""
         if not self.save_poster() or not self.canvas.file_path:
             return  # user cancelled Save As, or the save failed (already reported)
+        with asking_about_scripts(self) as allowed:      # the bundle draws each figure, in another process
+            if not all(allowed(s.source_pyf) for s in self.canvas._pyf_sourced_images(self.canvas.pages)):
+                return
         out_dir = QFileDialog.getExistingDirectory(self, 'Choose output folder for the source-data bundle')
         if not out_dir:
             return
         import subprocess
         cmd = [sys.executable, '-m', 'pyfigures.poster.poster_headless', 'export-source-data',
               self.canvas.file_path, out_dir]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        # UTF-8 both ways: a file name outside the Windows code page (Ω, 中) ended the export
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              env=dict(os.environ, PYTHONIOENCODING='utf-8'))
         if proc.returncode != 0:
             QMessageBox.critical(self, 'Consolidation failed', proc.stderr or proc.stdout)
             return
@@ -897,7 +935,7 @@ class PosterWindow(QMainWindow):
         QMessageBox.information(
             self, 'Source-data bundle',
             f"Wrote {result.get('n_files', '?')} file(s) "
-            f"({result.get('nested_pyf_bundles', 0)} nested .pyf bundle(s)) to:\n{out_dir}")
+            f"({result.get('nested_pyf_bundles', 0)} nested .pyf bundle(s)) to:\n{result.get('output_dir', out_dir)}")
 
     def export_web_album(self):
         """A single self-contained .html photo book (see
@@ -905,10 +943,9 @@ class PosterWindow(QMainWindow):
         live canvas since, unlike consolidation, this never rewrites any
         path on the document itself."""
         path, _ = QFileDialog.getSaveFileName(self, 'Export as web photo book', '', 'HTML (*.html)')
+        path = self._named(path, '.html') if path else ''
         if not path:
             return
-        if not path.lower().endswith('.html'):
-            path += '.html'
         try:
             result = self.canvas.export_album_web(path)
         except Exception as exc:

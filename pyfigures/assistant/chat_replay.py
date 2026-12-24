@@ -330,7 +330,10 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
             else:
                 done += 1
         if not (failed and stop_on_error):
-            window._save_state_to_file(str(out_path or pyf_path))
+            out = str(out_path or pyf_path)
+            window._save_state_to_file(out)
+            # its caption, statistics, alt text: those of the source and of the steps
+            window._live_session.copy_sidecars_to(os.path.splitext(out)[0])
             saved = True
     finally:
         try:

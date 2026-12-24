@@ -86,8 +86,11 @@ def clean_old(temp=None, live=None) -> int:
         live = runtime_dir()
     live = Path(live)
     if live.is_dir():
-        n += _remove_old([p for p in live.iterdir() if re.match(r"(transaction|original|live_tools)_", p.name)],
+        n += _remove_old([p for p in live.iterdir() if re.match(r"(transaction|original|live_tools|annotation)_", p.name)],
                          WORK_DAYS)
+        actions = live / "assistant_actions"
+        if actions.is_dir():
+            n += _remove_old([p for p in actions.iterdir() if p.is_dir()], WORK_DAYS)
         n += _remove_old(live.glob("restore_before_*.pyf"), RECOVERY_DAYS)
         recovery = live / "recovery"
         if recovery.is_dir():

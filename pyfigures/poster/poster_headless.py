@@ -537,7 +537,7 @@ def op_apply_layout(args):
     _app = _make_app()  # noqa: F841 (must stay referenced)
     canvas = _canvas_from(args.poster, page=getattr(args, 'page', None))
     from pyfigures.poster.poster_templates import apply_layout
-    _check_margin(args.margin)
+    _check_margin(args.margin, canvas)
     apply_layout(canvas.shapes_to_draw, canvas.page_width_mm, canvas.page_height_mm,
                 args.layout, indices=_parse_indices(args.indices, canvas, photos_only=True),
                 margin_mm=args.margin,
@@ -549,6 +549,7 @@ def op_apply_layout(args):
 def op_sketch_layout(args):
     _app = _make_app()  # noqa: F841 (must stay referenced)
     canvas = _canvas_from(args.poster, page=getattr(args, 'page', None))
+    _check_margin(args.margin, canvas)
     canvas.sketch_layout(args.layout, margin_mm=args.margin, group=not args.no_group)
     _save(canvas, args.poster)
     return {'ok': True, **_doc_dict(canvas)}
@@ -627,12 +628,17 @@ def _check_dpi(dpi):
 
 
 def _missing_warning(canvas):
-    """Renders still succeed with a missing image (drawn as a grey box), but
-    the caller is told which files were not found."""
+    """Renders still succeed with a missing image (drawn as a grey box) or a
+    figure that cannot be drawn again (its stored picture is used), but the
+    caller is told which."""
+    out = {}
     missing = canvas.missing_files()
-    if not missing:
-        return {}
-    return {'missing_files': [{'page': pi, 'role': role, 'path': p} for pi, role, p in missing]}
+    if missing:
+        out['missing_files'] = [{'page': pi, 'role': role, 'path': p} for pi, role, p in missing]
+    warnings = canvas.take_export_warnings()
+    if warnings:
+        out['warnings'] = warnings
+    return out
 
 
 def op_list_pages(args):

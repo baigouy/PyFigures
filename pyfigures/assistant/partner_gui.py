@@ -268,6 +268,8 @@ class PartnerGUI(BaseGUI):
         self._live_loading = True
         try:
             result = super().reload_state(path_to_xml_file, *args, **kwargs)
+            if result is False:
+                return False       # No to the script question: the open figure stays as it is
             if path_to_xml_file:
                 root = ET.parse(path_to_xml_file).getroot()
                 if kwargs.get('append', args[0] if args else True) is False:

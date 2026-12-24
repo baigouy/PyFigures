@@ -37,10 +37,7 @@ def capture(session, path, picture=False):
         if image.isNull() or not image.scaledToWidth(1200).save(str(path.with_suffix('.png'))):
             raise ValueError('Could not render canvas comparison')
     w._save_state_to_file(str(path))
-    w._copy_sidecars(w._sidecar_base(), str(path.with_suffix('')))
-    staged = session.runtime / ('original_' + session.id) / 'current.pyf'
-    if staged.exists():
-        w._copy_sidecars(str(staged.with_suffix('')), str(path.with_suffix('')))
+    session.copy_sidecars_to(str(path.with_suffix('')))
     meta = ui_state(w)
     atomic_json(path.with_suffix('.ui.json'), meta)
     return digest(path)
@@ -163,6 +160,7 @@ def adopt(session, path):
         else:
             destination.unlink(missing_ok=True)
     w.current_file = old_path
+    session._sidecars_match(w._sidecar_base())      # the ones just put back are kept
     w._mark_dirty()
     session.sync()
 
