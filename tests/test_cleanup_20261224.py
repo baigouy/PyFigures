@@ -112,3 +112,8 @@ def test_main_window_errors_leave_a_trace():
 
 def test_setup_reads_the_readme_as_utf8():
     assert "open('README.md', encoding='utf-8')" in (PKG.parent / "setup.py").read_text(encoding="utf-8")
+
+
+def test_a_tests_mcp_server_is_not_recorded_as_the_users():
+    from pyfigures import mcp_control
+    assert ".pyfigures" not in mcp_control.state_path()

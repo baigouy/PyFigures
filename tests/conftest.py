@@ -68,6 +68,25 @@ def _isolate_chat_sidecar():
 
 _SIDECAR_FOLDER = _isolate_chat_sidecar()
 
+
+# The MCP HTTP server a test's window starts is recorded in a throw-away file, not in the
+# user's ~/.pyfigures (their own running server would be taken for it), and stopped at the
+# end: one kept running after a test run (2026-12-24). A test with a home of its own
+# (test_mcp_control) keeps it.
+def _isolate_mcp_http_server():
+    try:
+        from pyfigures import mcp_control
+    except Exception:
+        return
+    home, real = os.path.expanduser("~"), mcp_control.state_path
+
+    def state_path():
+        return os.path.join(_SIDECAR_FOLDER, "mcp_http.json") if mcp_control._home() == home else real()
+    mcp_control.state_path = state_path
+
+
+_isolate_mcp_http_server()
+
 # old temporary folders and recovery copies are removed when PyFigures or its MCP server
 # starts: never those of the person running the tests
 os.environ["PYFIGURES_NO_CLEANUP"] = "1"
@@ -177,6 +196,12 @@ def pytest_unconfigure(config):
         import sys
         # os._exit runs no atexit handler: this run's own temporary folders go here
         # (thousands of them were left in %TEMP%)
+        if os.path.isfile(os.path.join(_SIDECAR_FOLDER, "mcp_http.json")):
+            try:
+                from pyfigures import mcp_control
+                mcp_control.stop_http()
+            except Exception as e:
+                print("the test MCP server could not be stopped:", e)
         temp_folders = sys.modules.get("pyfigures.temp_folders")
         if temp_folders is not None:
             temp_folders.remove_made()
