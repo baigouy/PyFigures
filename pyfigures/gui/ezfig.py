@@ -209,6 +209,23 @@ def _finish_svg(svg_path, collector=None, size_pt=None):
 _CHECKER = None
 
 
+def _ruler_colour():
+    """The rulers' colour: the theme colour that reads on the checkerboard, which is the
+    same light grey in every theme (the theme's border grey was invisible on it,
+    2026-12-24)."""
+    from batoolset.theme import contrast
+    from pyfigures.gui.theme import ui_colors
+    t = ui_colors()
+
+    def reads(name):
+        return min(contrast(t[name], c) for c in _CHECKER_GREYS)
+    good = [n for n in ('muted', 'text', 'window') if reads(n) >= 3]
+    return QColor(t[good[0] if good else max(('muted', 'text', 'window'), key=reads)])
+
+
+_CHECKER_GREYS = ('#cdcdcd', '#afafaf')
+
+
 def _checker_brush(cell=8):
     """The canvas background on screen: a light grey checkerboard, the usual sign of
     'nothing here' (made once, a 2-cell tile Qt repeats)."""
@@ -216,9 +233,9 @@ def _checker_brush(cell=8):
     if _CHECKER is None:
         from qtpy.QtGui import QPixmap
         tile = QPixmap(2 * cell, 2 * cell)
-        tile.fill(QColor(205, 205, 205))
+        tile.fill(QColor(_CHECKER_GREYS[0]))
         p = QPainter(tile)
-        dark = QColor(175, 175, 175)
+        dark = QColor(_CHECKER_GREYS[1])
         p.fillRect(0, 0, cell, cell, dark)
         p.fillRect(cell, cell, cell, cell, dark)
         p.end()
@@ -658,8 +675,7 @@ class MyWidget(QWidget):
             # painter = QPainter(self)
             # painter.setRenderHint(QPainter.Antialiasing)
 
-            from pyfigures.gui.theme import ui_colors    # interface colour (screen only)
-            pen = QPen(QColor(ui_colors()['border']), 2, Qt.SolidLine)
+            pen = QPen(_ruler_colour(), 2, Qt.SolidLine)
             painter.setPen(pen)
 
             # quite good but maybe takes too much space and is not in cm or in inches --> maybe I need a fix --> think of that and fix that

@@ -1187,6 +1187,28 @@ def numpy_dimensions(panel, source_size, stack):
     return {'axes': letters, 'shape': shape, 'text': letters + ' ' + ' × '.join(map(str, shape))}
 
 
+def _default_channel_colours(panel):
+    """What an image whose file names no colours is drawn in: red, green (, blue) for 2-3
+    channels; 'grey' when its channels are all the same; None otherwise. Plain RGB images
+    were reported with no colours at all: "make every red/green panel magenta" left them
+    out, and changed a grey GIF (chat 2026-12-24)."""
+    import numpy as np
+    img = getattr(panel, 'img', None)
+    meta = getattr(img, 'metadata', None) or {}
+    dims = str(meta.get('dimensions') or '') if isinstance(meta, dict) else ''
+    shape = getattr(img, 'shape', None) or ()
+    if not dims.endswith('c') or len(dims) != len(shape) or shape[-1] not in (2, 3):
+        return None
+    try:
+        a = np.asarray(img)
+        a = a[tuple(n // 2 for n in shape[:-3])][::4, ::4]      # one plane, thinned: quick on any stack
+        if all(np.array_equal(a[..., 0], a[..., i]) for i in range(1, shape[-1])):
+            return 'grey'
+    except Exception:
+        return None
+    return ['RED', 'GREEN', 'BLUE'][:shape[-1]]
+
+
 def channel_colours(panel):
     """Per channel, the colour it is shown in: its LUT when set, else the
     image file's own LUT (named by lut_colour_name). None when unknown
@@ -1195,6 +1217,11 @@ def channel_colours(panel):
     img = getattr(panel, 'img', None)
     meta = getattr(img, 'metadata', None) or {}
     file_luts = list(meta.get('LUTs') or []) if isinstance(meta, dict) else []
+    shown = _default_channel_colours(panel)
+    if shown == 'grey':
+        file_luts, shown = [], None      # a grey picture stored as RGB (a GIF): not red + green + blue
+    if not file_luts and shown:
+        file_luts = shown
     n = max(len(set_luts), len(file_luts))
     if n < 1:
         return None

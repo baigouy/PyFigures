@@ -198,6 +198,22 @@ def carry_policies(before, after):
             # Multiple identical panels with different overrides are ambiguous.
             if len(set(matches)) == 1:
                 ET.SubElement(node, POLICY).text = matches[0]
+    # a panel edited in place: its script is new (edit_data_plot, set_script), so it matched
+    # nothing above and its letter fell back to the default style (bold lost, 2026-12-24).
+    # The same place in the same layout, with the same letter, is the same panel.
+    def shape(node):
+        return [node.tag, [shape(c) for c in node.findall('content/*') if c.tag in ('Group', 'Image2D')]]
+
+    def layout(root):
+        return [shape(c) for c in root if c.tag in ('Group', 'Image2D')]
+    if layout(old_root) == layout(new_root):
+        def placed(root):
+            return [n for top in root if top.tag in ('Group', 'Image2D')
+                    for n in ([top] if top.tag == 'Image2D' else top.iterfind('.//content/Image2D'))]
+        for old, node in zip(placed(old_root), placed(new_root)):
+            if node.find(POLICY) is None and old.find(POLICY) is not None and key(old)[2] == key(node)[2] \
+                    and key(old)[0] == key(node)[0]:
+                ET.SubElement(node, POLICY).text = old.findtext(POLICY)
     return ET.tostring(new_root, encoding='utf-8', xml_declaration=True)
 
 
