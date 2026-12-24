@@ -843,7 +843,9 @@ class EZFIG_GUI(QMainWindow):
     # stop_threads = False
     spinBoxEnterPressed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, headless=False):
+        """*headless*: a hidden window that only exports or edits a file
+        (render_headless, headless_ops), not one the user opened."""
         super().__init__(parent)
 
 
@@ -935,8 +937,9 @@ class EZFIG_GUI(QMainWindow):
         try:
             from pyfigures.assistant import ai_features_enabled
             # not in the no-AI build: it hides the MCP dialog, the only way to turn the
-            # autostart off, and promises to share nothing (review 2026-12-17)
-            if ai_features_enabled():
+            # autostart off, and promises to share nothing (review 2026-12-17); not in an
+            # export's hidden window: it ends without a close, so the server stayed for good
+            if ai_features_enabled() and not headless:
                 from pyfigures.gui.mcp_server_dialog import autostart_http_server
                 self._started_mcp_http = autostart_http_server()
         except Exception:

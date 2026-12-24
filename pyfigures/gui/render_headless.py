@@ -116,7 +116,7 @@ def render_pyf(pyf_path: str, out_path: str, dpi: int = 300, _keep_alive=None, c
     QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Yes)
 
     try:
-        gui = EZFIG_GUI()
+        gui = EZFIG_GUI(headless=True)
     except BaseException:
         if real_warning is not None:
             QMessageBox.warning = real_warning

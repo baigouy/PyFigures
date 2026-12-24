@@ -50,7 +50,7 @@ def _build_gui(pyf_path: str):
     QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Yes)
 
     try:
-        gui = EZFIG_GUI()
+        gui = EZFIG_GUI(headless=True)
         gui._headless_real_warning = real_warning
         gui.reload_state(pyf_path, append=False)
     except BaseException:
