@@ -2138,7 +2138,8 @@ class EZFIG_GUI(QMainWindow):
         if not ai_features_enabled():
             for act in (self.chat_toolbar_action, mcp_server_action, mcp_history_action,
                         self.share_figure_action, chat_action, web_chat_action,
-                        self.chat_at_start_action, self.share_at_start_action, chat_tuto_action, chat_video_action):
+                        self.chat_at_start_action, self.share_at_start_action, chat_tuto_action, chat_video_action,
+                        replay_action, save_proc_action, procedure_action):
                 act.setVisible(False)
 
     # Maps each persistent toolbar QAction to its qtawesome icon name.
@@ -7546,6 +7547,8 @@ class EZFIG_GUI(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, 'Run a procedure', f'Could not run it: {e}')
             return None
+        if not done and not failed and total:
+            return None                  # the person did not let the figure be shared
         self._last_procedure = (done, total, failed)
         text = f'{done} of {total} step(s) done.'
         if failed:

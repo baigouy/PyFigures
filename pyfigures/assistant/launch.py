@@ -62,6 +62,11 @@ def shareable_window(window):
     new.setGeometry(window.geometry())
     if window.isVisible():
         new.show()
+    # the MCP HTTP server the closing window started with PyFigures goes on with the new
+    # one: closing the plain window stopped it (review 2026-12-17)
+    if getattr(window, '_started_mcp_http', False):
+        window._started_mcp_http = False
+        new._started_mcp_http = True
     window._dirty = False
     window.close()
     return new

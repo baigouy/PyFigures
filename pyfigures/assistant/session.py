@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 import argparse
+import collections
 import hashlib
 import html
 import json
@@ -24,6 +25,8 @@ from pyfigures.gui.selection_badges import panel_kind
 EZFIG_GUI = PartnerGUI
 
 STATE = runtime_dir()
+KEPT_ANSWERS = 100          # answers kept for a repeated request ID (the IDs all are)
+_FORGOTTEN = object()
 
 
 # operations that change the figure (and may read many images) run on the GUI
@@ -106,6 +109,8 @@ class Session:
         self.fingerprint = None
         self.requests = queue.Queue(maxsize=100)
         self.results = {}
+        self._kept_answers = collections.deque()
+        self._ticks, self._synced_mark = 0, None
         from .recovery import Recovery
         self.runtime = STATE
         self.recovery = Recovery(self, recovery_dir or STATE)
@@ -116,8 +121,39 @@ class Session:
         self.timer.timeout.connect(self.drain)
         self.timer.start(40)
         self.recovery_timer = QTimer(window)
-        self.recovery_timer.timeout.connect(self.auto_recover)
+        self.recovery_timer.timeout.connect(self._recover_if_changed)
         self.recovery_timer.start(1500)
+
+    def _remember(self, request_id, signature, result):
+        """Every request ID is kept (a repeated one is never run twice), but only the
+        latest answers: each holds a whole description of the figure, and 10000 of them
+        stayed in memory, after which the session refused everything (review
+        2026-12-17)."""
+        self.results[request_id] = (hashlib.sha256(signature.encode()).hexdigest(), result)
+        self._kept_answers.append(request_id)
+        while len(self._kept_answers) > KEPT_ANSWERS:
+            old = self._kept_answers.popleft()
+            self.results[old] = (self.results[old][0], _FORGOTTEN)
+
+    def _change_mark(self):
+        """Cheap to read, different after an edit that made an undo checkpoint."""
+        w = self.window
+        return (w.current_index, len(w.undo_stack), len(w.redo_stack), w.last_called_state,
+                getattr(w, 'counter', 0), w._dirty, w.current_file,
+                len(w.paint.EZFIG_panel.shapes_to_draw))
+
+    def _recover_if_changed(self):
+        """The recovery timer (1.5 s): the whole figure was written to XML at every tick,
+        even idle. Now only after a change, and every 20th tick (30 s) in case one left no
+        undo checkpoint."""
+        self._ticks += 1
+        timers = [getattr(self.window, 'main_space_spinner_changed_timer', None),
+                  getattr(self.window.paint.EZFIG_panel, 'timer', None)]
+        pending = any(t is not None and t.isActive() for t in timers)
+        if not pending and self._ticks % 20 and self._change_mark() == self._synced_mark:
+            return
+        self.auto_recover()
+        self._synced_mark = self._change_mark()
 
     def auto_recover(self):
         try:
@@ -391,8 +427,11 @@ class Session:
         signature = json.dumps(req, sort_keys=True)
         if request_id in self.results:
             old_signature, result = self.results[request_id]
-            if signature != old_signature:
+            if hashlib.sha256(signature.encode()).hexdigest() != old_signature:
                 raise ValueError('Request ID reused with different content')
+            if result is _FORGOTTEN:
+                raise ValueError('This request was already done (its answer is no longer kept); '
+                                 'nothing was repeated. Inspect the figure.')
             return result
         self.sync()
         op = req['operation']
@@ -653,8 +692,7 @@ class Session:
                 result = self.snapshot()
             else:
                 raise ValueError('Unsupported live operation')
-        self.results[request_id] = (signature, result)
-        # Fail closed when full; never evict IDs and accidentally repeat an edit.
+        self._remember(request_id, signature, result)
         return result
 
     def bulk_letters(self, arguments, swap=False, scale_bars=False, ungroup=False, deletion=False, reverse_selection=False, row_swap=False, roi_inset=False):
@@ -1043,9 +1081,9 @@ class Session:
     def _drain(self):
         while not self.requests.empty():
             req, reply = self.requests.get_nowait()
+            if not getattr(reply, 'start', lambda: True)():
+                continue             # its client was told it was not run
             try:
-                if len(self.results) >= 10000 and req['request_id'] not in self.results:
-                    raise RuntimeError('Session request limit reached; restart prototype')
                 with busy_window(self.window, req):
                     result = self.execute(req)
                 reply.put({'result': result})
@@ -1310,6 +1348,28 @@ def count_images(obj):
     return 0
 
 
+class _Reply(queue.Queue):
+    """The answer of one request. Either the window starts it or the waiting client gives
+    up on it, never both: a request still waiting when its client timed out ran later,
+    and the client, told to try again, made the edit twice (review 2026-12-17)."""
+
+    def __init__(self):
+        super().__init__(maxsize=1)
+        self._lock, self._taken = threading.Lock(), None
+
+    def _take(self, who):
+        with self._lock:
+            if self._taken is None:
+                self._taken = who
+            return self._taken == who
+
+    def start(self):
+        return self._take('window')
+
+    def give_up(self):
+        return self._take('client')
+
+
 def serve(session, token):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -1330,11 +1390,20 @@ def serve(session, token):
                 if req.get('origin') == 'external':
                     import time as _time
                     session.last_external = (_time.time(), str(req.get('operation') or ''))
-                reply = queue.Queue(maxsize=1)
+                reply = _Reply()
                 session.requests.put_nowait((req, reply))
                 result = reply.get(timeout=300 if req.get('operation') == 'original_tool' else 20)
+            except queue.Full:
+                result = {'error_code': 'BUSY', 'error': 'PyFigures is busy (too many requests are '
+                          'waiting): nothing was done. Try again in a moment.'}
             except queue.Empty:
-                result = {'error': 'Outcome unknown; retry with exactly the same request ID and content'}
+                if reply.give_up():
+                    result = {'error_code': 'BUSY', 'error': 'PyFigures did not get to this request in '
+                              'time (it is busy, or a dialog is open in its window): it was cancelled, '
+                              'nothing was done. Try again in a moment.'}
+                else:
+                    result = {'error_code': 'OUTCOME_UNCERTAIN', 'error': 'The operation is still '
+                              'running in PyFigures. Inspect the figure before repeating it.'}
             except Exception as exc:
                 result = {'error': str(exc)}
             payload = json.dumps(result).encode()

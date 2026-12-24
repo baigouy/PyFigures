@@ -37,6 +37,38 @@ os.environ["PYFIGURES_TRUSTED_RECIPES"] = os.path.join(
     tempfile.mkdtemp(prefix="pyfigures_test_trust_"), "trusted_recipes.json")
 
 
+
+# The chat sidebar (qtpy-ai-sidecar): its connection, provider and Embeddings settings,
+# its logs and the API keys of the person running the tests are never read or changed
+# (user rule, 2026-11-19), and no test can reach a paid provider: a throw-away data
+# folder, no OS vault, no provider key in the environment. Child processes (MCP servers)
+# inherit the environment part.
+def _isolate_chat_sidecar():
+    folder = tempfile.mkdtemp(prefix="pyfigures_test_sidecar_")
+    for name in list(os.environ):
+        if name.upper().endswith(("_API_KEY", "_APIKEY")) or name.upper() in ("HF_TOKEN",):
+            del os.environ[name]
+    os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+    os.environ["WIN_PD_OVERRIDE_LOCAL_APPDATA"] = folder       # platformdirs on Windows
+    try:
+        import platformdirs
+    except ImportError:
+        return folder
+    from pathlib import Path
+    real_path, real_dir = platformdirs.user_data_path, platformdirs.user_data_dir
+
+    def user_data_path(appname=None, *a, **k):
+        return Path(folder) / appname if appname == "qtpy-ai-sidecar" else real_path(appname, *a, **k)
+
+    def user_data_dir(appname=None, *a, **k):
+        return os.path.join(folder, appname) if appname == "qtpy-ai-sidecar" else real_dir(appname, *a, **k)
+    platformdirs.user_data_path, platformdirs.user_data_dir = user_data_path, user_data_dir
+    return folder
+
+
+_SIDECAR_FOLDER = _isolate_chat_sidecar()
+
+
 # A test that hangs inside native code (a Qt modal loop, a JVM call) holding the GIL
 # stops pytest-timeout too: twice a CI job then sat silent until GitHub cancelled it
 # (Ubuntu 3.12 at the menu tests; macOS 3.13 at the GUI e2e tests, 2026-11-28, after

@@ -78,6 +78,7 @@ setuptools.setup(
         "tifffile>=2021.11.2",
         "tqdm",
         "natsort",
+        "platformdirs",    # where the chat keeps its logs (came only with the chat sidebar)
         "numexpr",
         "urllib3",
         "qtawesome",

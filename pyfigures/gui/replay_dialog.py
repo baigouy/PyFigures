@@ -43,10 +43,18 @@ def run_in_thread(fn):
 
 
 def ensure_shared(window):
-    """The window's figure shared with the live session (the chat does it too)."""
+    """The window's figure shared with the live session (the chat does it too). Returns
+    the window that has the figure now: a plain window hands it over to a new one and
+    closes, after asking (this went on with the closed window, and never asked; review
+    2026-12-17). None: the person said no."""
     from pyfigures.assistant import launch
-    if not launch.is_sharing(window):
-        launch.start_live_session(window)
+    if launch.is_sharing(window):
+        return window
+    if not window._confirm_share_handover():
+        return None
+    shared = launch.start_live_session(window).window
+    shared.share_figure_action.setChecked(True)
+    return shared
 
 
 def document_of(window):
@@ -55,6 +63,10 @@ def document_of(window):
         return None, None
     p = Path(str(path))
     return str(p.parent), p.stem
+
+
+class ReplayCancelled(RuntimeError):
+    """The person did not let the figure be shared: nothing was run."""
 
 
 class ReplayDialog(QDialog):
@@ -227,11 +239,23 @@ class ReplayDialog(QDialog):
     # -- running ------------------------------------------------------------------------
     def _ready(self):
         if self.runner is None:
-            ensure_shared(self.window)
+            shared = ensure_shared(self.window)
+            if shared is None:
+                raise ReplayCancelled('not run: the figure was not shared')
+            if shared is not self.window:
+                self._follow(shared)
             self.runner = R.Runner(document_of(self.window))
         if self.snapshot is None:
             self.snapshot = str(Path(tempfile.mkdtemp(prefix='pyfigures_replay_')) / 'before.pyf')
             self.window._save_state_to_file(self.snapshot)
+
+    def _follow(self, window):
+        """The figure moved to *window*: this dialog goes with it (a child of the closed
+        window was hidden with it)."""
+        self.window = window
+        window._replay_dialog = self
+        self.setParent(window, self.windowFlags())
+        self.show()
 
     def _edited(self, step):
         """The step with the arguments as edited in the box (bad JSON: unchanged, said)."""
@@ -254,6 +278,9 @@ class ReplayDialog(QDialog):
                 self._edited(step)
             out = run_in_thread(lambda: self.runner.run(step))
             self.now[id(step)] = (True, R.result_text(out))
+        except ReplayCancelled:
+            self.status.setText('Nothing was run: the figure stays in its window.')
+            return None
         except Exception as e:
             self.now[id(step)] = (False, f'{type(e).__name__}: {e}')
         self._mark(row)
@@ -265,7 +292,8 @@ class ReplayDialog(QDialog):
         row = self.current_row()
         if row is None:
             return
-        self.run_step(row, edited=True)
+        if self.run_step(row, edited=True) is None:
+            return
         if row + 1 < len(self.steps):
             self.table.selectRow(row + 1)
 
@@ -281,7 +309,10 @@ class ReplayDialog(QDialog):
         for row in range(last + 1):
             if id(self.steps[row]) in self.now:
                 continue
-            if self.run_step(row):
+            worked = self.run_step(row)
+            if worked is None:
+                return                    # said no to sharing: not asked again for each step
+            if worked:
                 done += 1
             else:
                 failed += 1
@@ -319,7 +350,9 @@ def run_procedure_on_window(window, path, stop_on_error=True):
     """Tools > Run a procedure…: every step on the open figure, at once. Returns
     (done, total, [(step number, error)])."""
     steps = R.load_procedure(path)
-    ensure_shared(window)
+    window = ensure_shared(window)
+    if window is None:
+        return 0, len(steps), []
     runner = R.Runner(document_of(window))
     done, failed = 0, []
     for number, step in enumerate(steps, 1):
