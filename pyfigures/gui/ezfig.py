@@ -318,17 +318,20 @@ class MyWidget(QWidget):
         #     # add right click options
         #     self.contextMenuEvent()
 
+    MIN_SCALE, MAX_SCALE = 0.01, 50.0      # the zoom bar's limits too
+
     def set_scale(self, scale):
-        if scale < 0.01:
-            scale = 0.01
-        if scale > 50:
-            scale = 50
-        self.scale = scale
+        self.scale = min(max(scale, self.MIN_SCALE), self.MAX_SCALE)
 
     def invalidate_layout(self):
         """Mark the figure model as changed: the next paint will re-letter and repack.
         Paints caused by scrolling/exposure alone skip that work entirely."""
         self._layout_dirty = True
+
+    def repaint_selection(self):
+        """Repaint after a change of selection only: update() also letters and packs the
+        whole figure again, at every click (review 2026-12-17)."""
+        super().update()
 
     def update(self, *args, **kwargs):
         # every explicit repaint request in this codebase follows a model change,
@@ -1937,7 +1940,9 @@ class MyWidget(QWidget):
         #     swap_items(top_parent_of_sel.content, idx1, idx2)
         else:
             # print('swap failed', item1, '-', item2, immediate_parent_of_sel, top_parent_of_sel, top_parent_of_drop_target)
-            self.informative_message_required.emit('swap failed' +str(item1)+ '-'+str(item2)+ ' '+ str(immediate_parent_of_sel) +' '+ str(top_parent_of_sel) +' '+ str(top_parent_of_drop_target))
+            logger.debug('swap failed %s - %s %s %s %s', item1, item2, immediate_parent_of_sel,
+                         top_parent_of_sel, top_parent_of_drop_target)
+            self.informative_message_required.emit('These two items cannot be swapped: nothing was changed.')
             self.set_current_selection(None)
             self.update_size()
             self.update()
@@ -5226,7 +5231,7 @@ class MyWidget(QWidget):
             if self.selected_shape is not None and not isinstance(self.selected_shape, list) and (not self.selected_shape.contains(point) and not event.modifiers() == getCtrlModifier()):
                 # print('resetting sel in there')
                 self.set_current_selection(None)
-                self.update()
+                self.repaint_selection()
             elif self.selected_shape is not None and isinstance(self.selected_shape, list) and not event.modifiers() == getCtrlModifier():
                 # print('resetting sel in there 2')
                 found = False
@@ -5236,7 +5241,7 @@ class MyWidget(QWidget):
                         break
                 if not found:
                     self.set_current_selection(None)
-                    self.update()
+                    self.repaint_selection()
 
         elif event.button() == Qt.RightButton:
 
@@ -5251,7 +5256,7 @@ class MyWidget(QWidget):
 
                 # print('in right click press', self.selected_shape)
 
-                self.update()
+                self.repaint_selection()
 
             try:
                 if not self.selected_shape.contains(point):
@@ -5260,7 +5265,7 @@ class MyWidget(QWidget):
 
                     # print('in right click press', self.selected_shape)
 
-                    self.update()
+                    self.repaint_selection()
             except Exception:
                 pass
 
@@ -6267,8 +6272,7 @@ class MyWidget(QWidget):
                                     self.reset_position()
                                     self.set_current_selection(elm)
                                     # self.reset_position()
-                                    self.update_size()
-                                    self.update()
+                                    self.repaint_selection()
                                     break
 
                     # print('neo stuff2')
@@ -6299,8 +6303,7 @@ class MyWidget(QWidget):
 
                                 self.reset_position()
                                 self.set_current_selection(cur_sel)
-                                self.update_size()
-                                self.update()
+                                self.repaint_selection()
                                 break
             # print('before', self.selected_shape)
             # check if a shape is selected and only move that
@@ -6333,18 +6336,17 @@ class MyWidget(QWidget):
                 # is that even True ???
                 # print('TODO WARN THAT THERE IS NO DND POSSIBLE WITH MULTIPLE SELECTION (-−> OR IMPLEMENT IT IN THE FUTURE BUT THAT WILL BE VERY HARD TODO)')
                 # if multi drag and not doing anything with it then do that
-                self.reset_position()
-                # self.set_current_selection(cur_sel)
-                self.update_size()
-                self.update()
+                pass                 # put back in place below
 
             # print('neo stuff8')
-            self.reset_position()
-            # depending on dropped shape --> allow or not an action to occur!!!
-            # see also how to handle plots --> TODO
-            self.update_size()
-            # self.drawing = False
-            self.update()
+            if self.dragging:
+                self.reset_position()
+                # depending on dropped shape --> allow or not an action to occur!!!
+                # see also how to handle plots --> TODO
+                self.update_size()
+                self.update()
+            else:
+                self.repaint_selection()   # a click moved nothing: no new layout
             # self.dragging = False
 
         else:

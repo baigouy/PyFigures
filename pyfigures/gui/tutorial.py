@@ -203,7 +203,15 @@ class TutorialOverlay(QWidget):
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(40)      # ~25 fps
+        self._timer.setInterval(40)      # ~25 fps, only while shown (it ran all the time)
+
+    def showEvent(self, event):
+        self._timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
 
     def set_target(self, rect: QRect | None, done: bool = False):
         self._target_rect = rect
@@ -804,10 +812,8 @@ class TutorialController:
         # Inject a compact hint into every QDialog that opens during the tutorial.
         # X11 WMs block raise_() above modal dialogs, so embedding is the only
         # reliable approach.
+        # (installed by start(), removed by stop(): it sees every event of the application)
         self._dialog_injector = _DialogInjector(self)
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self._dialog_injector)
 
         self._hide()
 
@@ -819,6 +825,9 @@ class TutorialController:
         self._samples_text = {}
         self._done_flag = False
         self._auto_advance_pending = False
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._dialog_injector)     # (again: moved, not doubled)
         self._show()
         self._skip_if_already_done()
         self._update_ui(step_changed=True)
@@ -827,6 +836,9 @@ class TutorialController:
     def stop(self):
         self._poll.stop()
         self._auto_timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self._dialog_injector)
         self._hide()
 
     # ── internal ────────────────────────────────────────────────────────────

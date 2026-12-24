@@ -505,31 +505,36 @@ class VectorialDrawPane2(QWidget):
             self.selected_shape[pos].setTopLeft(self.positions[pos])
 
     def paintEvent(self, event):
-
-        # return
-        # the paint is done here
-
-        # super().update()
-
         painter = QPainter(self)
+        try:
+            self._paint(painter)
+        finally:
+            # an error while painting left the painter active: Qt crashed natively a
+            # moment later (as the main canvas did); the error itself still goes up
+            painter.end()
+
+    def _settle_annotations(self):
+        """Labels, scale bars and insets find their place while they are drawn: one pass
+        first, on nothing, so that the pass on screen has them placed. (The whole panel,
+        its image or plot included, was drawn twice at each repaint for this.)"""
+        if not getattr(self.background, 'annotations', None):
+            return
+        image = QImage(100, 100, QImage.Format_RGB32)
+        painter = QPainter(image)
+        try:
+            painter.save()
+            self.background.draw_annotations(painter, parent=None, restore_painter_in_the_end=True)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            painter.end()
+
+    def _paint(self, painter):
         painter.setOpacity(1)
         visibleRect = None
 
-        # very dirty hack to always draw shapes correctly --> some day understand why
-
-        # below is the code that makes the drawing twice -−> why is that !!!
         if self.background:
-            try:
-                image = QImage(100, 100, QImage.Format_RGB32)
-                painter2 = QPainter(image)
-                self.background.draw(painter2)
-                painter2.end()
-                del painter2
-                del image
-            except Exception as e:
-                traceback.print_exc()
-                print('drawing error can be ignored:', str(e))
-                pass
+            self._settle_annotations()
 
         painter.save()
         if self.scale != 1.0:
@@ -629,8 +634,6 @@ class VectorialDrawPane2(QWidget):
             painter.restore()
 
         painter.restore()
-        painter.end()
-        del painter
 
     def draw_sel(self, sel, painter, col=QColor(0xFF0000)):
         if sel is not None and self.shapes:
@@ -1444,10 +1447,6 @@ class MainWindow(QWidget):
             # Setup hotkeys
             deleteShortcut = QShortcut(QKeySequence(Qt.Key_Delete), self)
             deleteShortcut.activated.connect(self.down)
-
-            # test function
-            test_shortcut = QShortcut(QKeySequence("" + self.ctrl_key + "+T"), self)
-            test_shortcut.activated.connect(self.test_function)
 
               # add status bar
         if False:

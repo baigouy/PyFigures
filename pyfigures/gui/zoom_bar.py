@@ -9,8 +9,6 @@ from qtpy.QtCore import QEvent, QObject, QSize, Qt
 from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton
 from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
 
-MIN_SCALE, MAX_SCALE = 0.05, 16.0
-
 
 class _CtrlWheel(QObject):
     """Ctrl + wheel over the canvas zooms (the wheel alone still scrolls)."""
@@ -23,7 +21,7 @@ class _CtrlWheel(QObject):
         if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             step = event.angleDelta().y()
             if step:
-                self.bar.zoom_by(1.1 if step > 0 else 1 / 1.1)
+                self.bar.zoom_at(1.1 if step > 0 else 1 / 1.1, event.position())
             return True
         return False
 
@@ -93,10 +91,22 @@ class ZoomBar(QFrame):     # a QFrame, not a plain QWidget (PySide2 crash with p
         return float(getattr(self.paint.EZFIG_panel, 'scale', 1.0) or 1.0)
 
     def set_scale(self, scale):
-        self.paint.scaleImage(min(max(float(scale), MIN_SCALE), MAX_SCALE))
+        self.paint.scaleImage(float(scale))      # the canvas keeps it within its limits
 
     def zoom_by(self, factor):
         self.set_scale(self.scale() * factor)
+
+    def zoom_at(self, factor, pos):
+        """Zoom keeping what is under *pos* (a point of the visible area) in place: the
+        wheel zoomed around the top-left corner, away from what was looked at."""
+        area, before = self.paint.scrollArea, self.scale()
+        canvas = self.paint.EZFIG_panel
+        old = canvas.mapFrom(area.viewport(), pos.toPoint())
+        self.zoom_by(factor)
+        ratio = self.scale() / before
+        for bar, was, at in ((area.horizontalScrollBar(), old.x(), pos.x()),
+                             (area.verticalScrollBar(), old.y(), pos.y())):
+            bar.setValue(round(was * ratio - at))
 
     def fit(self):
         if self.paint.EZFIG_panel.shapes_to_draw:

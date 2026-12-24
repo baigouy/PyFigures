@@ -236,6 +236,30 @@ def _same_file_content(a, b):
         return False
 
 
+def _off_gui_thread(fn):
+    """fn() on a worker thread while the window keeps repainting (clicks and keys wait).
+    Its result, or raises its error. For network and disk work only, never Qt objects:
+    an OMERO server that does not answer, or a large figure library, froze the window
+    (review 2026-12-17)."""
+    import threading
+    from qtpy.QtCore import QEventLoop
+    box = {}
+
+    def work():
+        try:
+            box['out'] = fn()
+        except BaseException as e:
+            box['error'] = e
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    while t.is_alive():
+        QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        t.join(0.01)
+    if 'error' in box:
+        raise box['error']
+    return box.get('out')
+
+
 def _nobody_to_ask():
     """Offscreen (headless tests, scripted runs): no dialog can be answered."""
     from pyfigures.gui.pdf_support import _nobody_to_ask as nobody
@@ -1098,17 +1122,13 @@ class EZFIG_GUI(QMainWindow):
         ctrl_D_shortcut.setContext(Qt.WindowShortcut)
 
         ctrl_V_shortcut = QShortcut(QKeySequence(f"{self.ctrl_key}+V"), self)
-        ctrl_V_shortcut.activated.connect(self.paint.EZFIG_panel.duplicate_sel)
+        ctrl_V_shortcut.activated.connect(self.paste)
         ctrl_V_shortcut.setContext(Qt.WindowShortcut)
 
         # Create a shortcut for Ctrl+S and connect it to the save_pzf method
         save_shortcut = QShortcut(QKeySequence(f"{self.ctrl_key}+S"), self)
         save_shortcut.activated.connect(self.save_pyfigures)
         save_shortcut.setContext(Qt.WindowShortcut)
-
-        tmp_shortcut = QShortcut(QKeySequence(f"{self.ctrl_key}+T"), self) # Ctrl+T
-        tmp_shortcut.activated.connect(self.tst_function)
-        tmp_shortcut.setContext(Qt.WindowShortcut)
 
         undo_shortcut = QShortcut(QKeySequence(f"{self.ctrl_key}+Z"), self)
         undo_shortcut.activated.connect(self.undo)
@@ -2285,7 +2305,7 @@ class EZFIG_GUI(QMainWindow):
 
         shortcuts = [
             ("" + self.ctrl_key + "+D", "Duplicate selection"),
-            ("" + self.ctrl_key + "+V", "Duplicate selection"),
+            ("" + self.ctrl_key + "+V", "Paste files copied in the file manager, else duplicate selection"),
             ("" + self.ctrl_key + "+S", "Save"),
             # ("Ctrl+T", "Test function"),
             ("" + self.ctrl_key + "+Z", "Undo"),
@@ -2750,6 +2770,19 @@ class EZFIG_GUI(QMainWindow):
         else:
             event.ignore()
 
+    def paste(self):
+        """Ctrl+V: files copied in the file manager are added as if dropped in the middle
+        of the figure (it always duplicated the selection); otherwise as Ctrl+D."""
+        from qtpy.QtGui import QDropEvent
+        mime = QApplication.clipboard().mimeData()
+        if mime is None or not any(u.isLocalFile() and os.path.exists(u.toLocalFile()) for u in mime.urls()):
+            return self.paint.EZFIG_panel.duplicate_sel()
+        view = self.paint.scrollArea.viewport()
+        middle = view.mapTo(self, view.rect().center())
+        event = QDropEvent(QPointF(middle), Qt.DropAction.CopyAction, mime,
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        self.dropEvent(event)
+
     def _close_dnd_menu(self):
         """Remove the drop menu still on screen, if any."""
         old = getattr(self, '_dnd_menu', None)
@@ -2901,9 +2934,8 @@ class EZFIG_GUI(QMainWindow):
                 # figure it is merged in, and the result is a new, unsaved composition
                 opens = (len(pyf_list) == 1 and not lst_after_pyf
                          and not self.paint.EZFIG_panel.shapes_to_draw and not self.current_file)
-                self._start_pyf_loader(pyf_list, only_pyf_drop=not lst_after_pyf)
-                if opens:
-                    self._pyf_drop_opens = pyf_list[0]
+                self._start_pyf_loader(pyf_list, only_pyf_drop=not lst_after_pyf,
+                                       drop_opens=pyf_list[0] if opens else None)
 
             lst = [elm for elm in lst if elm not in pyf_list] # we remove pyf files from the list
             # we clean the lst from pyf files and open the pyf content
@@ -3177,6 +3209,16 @@ class EZFIG_GUI(QMainWindow):
         def _on_finished():
             if not _qt_alive(self):
                 return
+            # first: when adding the images failed below, this loader stayed listed and
+            # every later export waited 10 minutes for it (review 2026-12-17)
+            try:
+                thread.quit()
+            except RuntimeError:
+                pass
+            try:
+                self._active_img_loaders.remove((thread, worker))
+            except (ValueError, AttributeError):
+                pass
             QApplication.restoreOverrideCursor()
             self.pbar.hide()
             self.statusBar().clearMessage()
@@ -3209,11 +3251,6 @@ class EZFIG_GUI(QMainWindow):
                 callback(result)
                 self._record_dropped_plot_stats(result)
                 QTimer.singleShot(0, self._maybe_show_edit_hint)
-            thread.quit()
-            try:
-                self._active_img_loaders.remove((thread, worker))
-            except (ValueError, AttributeError):
-                pass
 
         worker = _ImgLoaderWorker(str_paths, loaded_imgs, series_map=series_map)
         thread = QThread(self)
@@ -3870,7 +3907,19 @@ class EZFIG_GUI(QMainWindow):
 
     def _mark_clean(self):
         self._dirty = False
+        # the undo state that is exactly the file on disk, if any: undoing or redoing back
+        # to it is not a change (every undo asked to save, review 2026-12-17)
+        state, file = getattr(self, 'last_called_state', None), getattr(self, 'current_file', None)
+        self._saved_state = state if state and file and _same_file_content(state, file) else None
         self._update_window_title()
+
+    def _mark_after_undo(self):
+        state = self.last_called_state
+        if state and state == getattr(self, '_saved_state', None) and self.current_file \
+                and _same_file_content(state, self.current_file):
+            self._mark_clean()
+        else:
+            self._mark_dirty()
 
     SAVE_REMINDER_S = 600
 
@@ -4053,7 +4102,7 @@ class EZFIG_GUI(QMainWindow):
             self.redo_stack.append(file_path)
             self.current_index -= 1
         self.update_button_state()
-        self._mark_dirty()  # undone state differs from the last saved file
+        self._mark_after_undo()
 
         if recall_required:
             self.undo()
@@ -4085,7 +4134,7 @@ class EZFIG_GUI(QMainWindow):
                 with self._busy_status('Redoing…', 'Redone.'):
                     self.reload_state(file_path, append=False)
         self.update_button_state()
-        self._mark_dirty()  # redone state differs from the last saved file
+        self._mark_after_undo()
         if recall_required:
             self.redo()
 
@@ -4236,6 +4285,7 @@ class EZFIG_GUI(QMainWindow):
 
         # graceful shutdown: abandon progressive loads and join loader threads so
         # nothing is mid-flight when the process ends
+        self._pyf_load_queue = []
         try:
             self._cancel_lazy_loading()
         except Exception:
@@ -4296,19 +4346,31 @@ class EZFIG_GUI(QMainWindow):
                     continue
                 checked.add(parsed[0])
                 try:
-                    O.image_data(url.replace('&amp;', '&'))
+                    _off_gui_thread(lambda u=url.replace('&amp;', '&'): O.image_data(u))
                 except O.OmeroLoginRequired as e:
                     QApplication.restoreOverrideCursor()
                     self.omero_login(e.base)
                 except Exception:
                     pass                  # unreachable server etc.: reported when the image loads
 
-    def _start_pyf_loader(self, pyf_list, only_pyf_drop=False, append=True, reset_undo=False):
+    def _start_pyf_loader(self, pyf_list, only_pyf_drop=False, append=True, reset_undo=False,
+                          drop_opens=None):
         """Start a background thread to load .pyf files without blocking the UI.
 
         append=False replaces the current figure with the first loaded file
         (File>Open toolbar behaviour); reset_undo resets the undo stack right
-        before the objects are applied (interactive Open)."""
+        before the objects are applied (interactive Open). *drop_opens*: the one .pyf
+        dropped on an empty canvas, which is opening it (Save writes back to it).
+
+        One load at a time: a second one asked meanwhile waits its turn. Both used the
+        same flags, so the first took the second's file and mode (review 2026-12-17)."""
+        if getattr(self, '_pyf_loads_pending', 0) > 0:
+            self._pyf_load_queue = getattr(self, '_pyf_load_queue', []) + [
+                (pyf_list, only_pyf_drop, append, reset_undo, drop_opens)]
+            return
+        if drop_opens and (self.paint.EZFIG_panel.shapes_to_draw or self.current_file):
+            drop_opens = None            # it waited, and the canvas has a figure now: merged
+        self._pyf_drop_opens = drop_opens
         self._missing_warned_for = None      # every opening says which images are missing
         self._login_to_omero_servers_of(pyf_list)
         # until _on_pyf_loading_done has run on this thread: the loader thread
@@ -4772,6 +4834,19 @@ class EZFIG_GUI(QMainWindow):
 
     @Slot()
     def _on_pyf_loading_done(self):
+        try:
+            self._finish_pyf_load()
+        finally:
+            waiting = getattr(self, '_pyf_load_queue', [])
+            if waiting and not self._pyf_loads_pending:
+                self._pyf_load_queue = waiting[1:]
+                try:
+                    self._pyf_loader_thread.wait(5000)   # its last lines, before it is let go
+                except (RuntimeError, AttributeError):
+                    pass
+                self._start_pyf_loader(*waiting[0])
+
+    def _finish_pyf_load(self):
         self._pyf_loads_pending = max(0, getattr(self, '_pyf_loads_pending', 0) - 1)
         source = getattr(self, '_pyf_single_source', None)
         opened_by_drop = getattr(self, '_pyf_drop_opens', None)
@@ -8673,8 +8748,8 @@ class EZFIG_GUI(QMainWindow):
         try:
             self.statusBar().showMessage('Indexing and searching figures, please wait...')
             QApplication.setOverrideCursor(Qt.WaitCursor)
-            idx = json.loads(index_figures(root))
-            res = json.loads(search_figures(query.strip(), idx["index"]))
+            idx = json.loads(_off_gui_thread(lambda: index_figures(root)))
+            res = json.loads(_off_gui_thread(lambda: search_figures(query.strip(), idx["index"])))
         except Exception:
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
@@ -9367,6 +9442,7 @@ class EZFIG_GUI(QMainWindow):
         except RuntimeError:
             running = False
         return running or getattr(self, '_pyf_loads_pending', 0) > 0 \
+            or bool(getattr(self, '_pyf_load_queue', None)) \
             or bool(getattr(self, '_lazy_img_queue', None)) \
             or bool(getattr(self, '_active_img_loaders', None)) \
             or getattr(self.paint.EZFIG_panel, 'pending_edits', 0) > 0
