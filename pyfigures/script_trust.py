@@ -66,7 +66,7 @@ def _regenerated_data_plot(script: str) -> bool:
         spec["csv"], spec["kind"], spec["error"], spec["annotate_stats"], spec["only_significant"],
         spec["title"], spec["ylabel"], spec["xlabel"], spec["stats_mode"],
         latex=spec.get("latex", False), colors=spec.get("colors"), layout=layout)
-    return again == script and _plain_filter(spec.get("where"))
+    return again == script and _plain_filters(spec)
 
 
 def _regenerated_from_marker(script: str) -> bool:
@@ -85,13 +85,13 @@ def _regenerated_from_marker(script: str) -> bool:
             except (ValueError, IndexError, StopIteration, SyntaxError):
                 return False
             return (isinstance(spec, dict) and spec == header and module.make_script(spec) == script
-                    and _plain_filter(spec.get("where")))
+                    and _plain_filters(spec))
     return False
 
 
-def _plain_filter(where) -> bool:
-    from pyfigures.safe_where import check_where
-    return check_where(where) is None
+def _plain_filters(spec) -> bool:
+    from pyfigures.safe_where import unsafe_wheres
+    return not unsafe_wheres(spec)
 
 
 def is_generated(script: str) -> bool:

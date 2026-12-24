@@ -401,16 +401,9 @@ def set_scale_bar(
     chosen = ""
     if bar_width_in_units is None and existing is None:
         # no length asked: a round one of about 15 % of the shown width (do not ask the user)
-        from .core import _default_bar_length, _raw_size_from_file
-        size = _raw_size_from_file(_first_filename(imgs[image_index]))
+        from .core import _default_bar_length, _visible_size
         px = px_to_unit if px_to_unit is not None else (_pixel_size(imgs[image_index])[0] if calibrated else 1.0)
-
-        def _crop(name):
-            try:
-                return max(0, int(float(_child_text(imgs[image_index], name) or 0)))
-            except (TypeError, ValueError):
-                return 0
-        visible = (size[0] - _crop("crop_left") - _crop("crop_right")) if size else 0
+        visible = (_visible_size(imgs[image_index]) or (0, 0))[0]
         # the width in the bar's own unit: a stored pixel size is in µm, px_to_unit in *unit*
         # (with unit="mm" the stored µm were read as mm: a width 1000x too large, review
         # 2026-12-17)
@@ -457,8 +450,8 @@ def set_scale_bar(
     # the legend: none, the text given, the default for a new length, or (nothing asked) the one it has
     old_legend = (existing.findtext("legend") or "") if existing is not None else ""
     old_text = "" if old_legend.strip() in ("", "None") else _html_to_plain(old_legend).strip()
-    old_colour = re.search(r'color="(#[0-9a-fA-F]{6})"', old_legend)
-    colour = label_color_int if label_color_int is not None else (old_colour[1] if old_colour else 16777215)
+    old_colour = _legend_colour(existing)
+    colour = label_color_int if label_color_int is not None else (16777215 if old_colour is None else old_colour)
     if no_text:
         text, legend_html = "no text", ""
     elif label is not None:
@@ -582,6 +575,13 @@ def _fit_bar_colour(img: ET.Element, keep_text_colour: bool = False) -> str | No
     if not keep_text_colour and legend is not None and legend.text and legend.text.strip() != "None":
         legend.text = re.sub(r'color="#[0-9a-fA-F]{6}"', f'color="#{value:06x}"', legend.text)
     return name
+
+
+def _legend_colour(bar: ET.Element | None) -> int | None:
+    """The colour of a scale bar's text (<font color="#…"> or, once saved by the GUI,
+    Qt's "color:#…"), None when it has none."""
+    m = re.search(r"(?<!-)colou?r\s*[:=]\s*[\"']?#([0-9a-fA-F]{6})", (bar.findtext("legend") or "") if bar is not None else "")
+    return int(m[1], 16) if m else None
 
 
 def _poor_bar_note(imgs: list, names: list[str]) -> str:
@@ -726,7 +726,6 @@ def set_scale_bar_all(
     width_for_text = 0 if bar_width_in_units is None else bar_width_in_units
     text = label if label is not None else _default_bar_label(width_for_text, unit)
     legend_html = _scale_bar_legend_html(text, text_colour)
-    px_legend_html = _scale_bar_legend_html(_default_bar_label(width_for_text, "px"), text_colour)
 
     tree, root = _load(pyf_path)
     if px_to_unit is not None and px_to_unit_scope == "all" and not confirm_recalibration:
@@ -833,22 +832,33 @@ def set_scale_bar_all(
         if err:
             too_long.append(f"{os.path.basename(str(_first_filename(img)))}: {err}")
             return
-        legend = legend_html
+        # a bar that is there keeps its corner, its colours and "no text" when only its
+        # length was asked for (black bars moved and turned white, unseen on a bright image)
+        bar = _find_scale_bar(img)
         name = os.path.basename(str(_first_filename(img)))
+        shown = text
         if px is None and own is None:
             uncalibrated.append(name)
-            legend = px_legend_html          # no pixel size: the bar says pixels
+            shown = _default_bar_label(width_for_text, "px")     # no pixel size: the bar says pixels
         elif px is not None:
-            used.append(f"{name} {px:g} (given)")
+            used.append(f"{name} {px * factor:g} (given)")
         else:
             used.append(f"{name} {own:g} (its own"
                         + (", kept: NOT the value given)" if px_to_unit is not None else ")"))
         if no_text:
             legend = ""
-        touched.append((img, name, _find_scale_bar(img) is None))
+        elif bar is not None and label is None and (bar.findtext("legend") or "").strip() == "None":
+            legend = None
+        else:
+            old = _legend_colour(bar) if label_color_int is None else None
+            legend = _scale_bar_legend_html(shown, text_colour if old is None else old)
+        touched.append((img, name, bar is None))
+        if bar is None:
+            where, colour = placement or "bottom right", 16777215 if bar_color_int is None else bar_color_int
+        else:
+            where, colour = placement, bar_color_int
         action = _apply_scalebar_to_img(
-            img, bar_width_in_units * factor, legend,
-            placement or "bottom right", 16777215 if bar_color_int is None else bar_color_int,
+            img, bar_width_in_units * factor, legend, where, colour,
             None if px is None else px * factor, bar_height_px=bar_height_px,
         )
         if action == "added":
@@ -936,9 +946,11 @@ def set_scale_bar_all(
     return (
         f"Scale bar applied to {total} image(s): "
         f"{added} added, {updated} updated. "
-        f"Settings: '{'no text' if no_text else text}', {placement or 'bottom right'}{px_note}.{skip_note}"
+        f"Settings: '{'no text' if no_text else text}', "
+        f"{placement or ('bottom right' if added else 'corners and colours not named are kept')}{px_note}.{skip_note}"
+        + (" The bars that were there keep their corner and the colours not named." if added and updated else "")
         # per image: a 27B model chose "missing", then said every image used 1.24
-        + (f"\nPixel size per image ({unit}/px): " + "; ".join(used[:12])
+        + (f"\nPixel size per image (µm/px): " + "; ".join(used[:12])
            + (f"; and {len(used) - 12} more" if len(used) > 12 else "") + "." if used else "")
         + (f"\nNOTE: {kept_own} image(s) kept their own pixel size instead of "
            f"px_to_unit={px_to_unit:g}. If the user gave one pixel size for the whole figure, "
@@ -948,18 +960,11 @@ def set_scale_bar_all(
 
 
 def _auto_bar_length(img: ET.Element, px_um: float | None) -> tuple[float, str] | None:
-    """A round bar length of about 15 % of the image's shown width (crops
+    """A round bar length of about 15 % of the image's shown width (rotated, crops
     removed): in µm/nm/mm/cm when *px_um* (µm per pixel) is known, else in
     px. None when the width cannot be read."""
-    from .core import _default_bar_length, _raw_size_from_file
-    size = _raw_size_from_file(_first_filename(img))
-
-    def _crop(name):
-        try:
-            return max(0, int(float(_child_text(img, name) or 0)))
-        except (TypeError, ValueError):
-            return 0
-    visible = (size[0] - _crop("crop_left") - _crop("crop_right")) if size else 0
+    from .core import _default_bar_length, _visible_size
+    visible = (_visible_size(img) or (0, 0))[0]
     if visible <= 0:
         return None
     if px_um is None:
@@ -1174,6 +1179,18 @@ def add_zoom_callout(
     if not 0 <= image_index < len(imgs):
         return f"ERROR: image_index {image_index} out of range ({len(imgs)} images)."
     parent_img = imgs[image_index]
+    from .core import _raw_size_from_file, _visible_size
+    size = _raw_size_from_file(_first_filename(parent_img))
+    if size and not any(abs(parent_width - w) <= 1 and abs(parent_height - h) <= 1
+                        for w, h in (size, size[::-1], _visible_size(parent_img) or size)):
+        return (f"ERROR: this image is {size[0]} x {size[1]} px, not {parent_width:g} x {parent_height:g}: give "
+                f"parent_width={size[0]}, parent_height={size[1]} and a zoom box inside them. Nothing was changed.")
+    src_name = _decode(parent_img.findtext("filename"))
+    if inset_filename is None and (not isinstance(src_name, str) or src_name in ("", "None", "@template@")):
+        # a merge of channel files or another script: a copy of it cannot be cropped into an inset
+        return ("ERROR: this panel is drawn by a script (e.g. a merge of separate channel files), so its region "
+                "cannot be magnified from a file. Export the region or the merge as an image and give it as "
+                "inset_filename. Nothing was changed.")
     annots = parent_img.find("annotations")
     if annots is None:
         annots = ET.SubElement(parent_img, "annotations")

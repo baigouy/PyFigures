@@ -371,10 +371,9 @@ def _tiny_rois(img) -> list[dict]:
 def _scale_bar_too_small(img) -> dict | None:
     """{percent, suggested} when the panel's scale bar is under 5 % of the shown
     image width, else None (also when the width is unknown)."""
-    from .core import (_child_text, _default_bar_length, _first_filename, _pixel_size,
-                       _raw_size_from_file, _readable_length)
+    from .core import _default_bar_length, _pixel_size, _readable_length, _visible_size
     bar = img.find("annotations/ScaleBar")
-    size = _raw_size_from_file(_first_filename(img))
+    size = _visible_size(img)
     if bar is None or not size:
         return None
     try:
@@ -384,13 +383,7 @@ def _scale_bar_too_small(img) -> dict | None:
     px, _source = _pixel_size(img)
     calibrated = px is not None
     px = px or 1.0
-
-    def _crop(name):
-        try:
-            return max(0, int(float(_child_text(img, name) or 0)))
-        except (TypeError, ValueError):
-            return 0
-    visible = size[0] - _crop("crop_left") - _crop("crop_right")
+    visible = size[0]
     if length <= 0 or visible <= 0:
         return None
     fraction = length / px / visible
@@ -1557,9 +1550,17 @@ def consolidate_figure(pyf_path: str, out_pyf: str, download_remote: bool = Fals
 def _panel_source_files(fn: str | None, script: str | None) -> list[str]:
     """Return the source files a panel depends on: its linked image, plus any
     CSV (data plots) or channel images (merges) referenced in its script."""
+    import ast
     srcs: list[str] = []
     if fn and fn not in ("None", "@template@"):
-        srcs.append(fn)
+        # a panel made of one file per channel stores a list
+        names = [fn]
+        if fn.startswith("[") and fn.endswith("]"):
+            try:
+                names = [str(f) for f in ast.literal_eval(fn)]
+            except (ValueError, SyntaxError, TypeError):
+                pass
+        srcs.extend(names)
     if script:
         m = re.search(r"_csv\s*=\s*(['\"])(.*?)\1", script)
         if m:
@@ -1574,6 +1575,13 @@ def _panel_source_files(fn: str | None, script: str | None) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+def _free_folder(folder: str) -> str:
+    k = 2
+    while os.path.exists(f"{folder}_{k}"):
+        k += 1
+    return f"{folder}_{k}"
 
 
 @mcp.tool()
@@ -1611,6 +1619,21 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
         return "ERROR: image_format must be png, pdf, tif or tiff."
     out_dir = os.path.abspath(out_dir)
     sources_dir = os.path.join(out_dir, "sources")
+    # the bundle's figure.png could be a source image of the figure (bundle written into the
+    # figure's own folder): it was deleted
+    from .app import _output_clash
+
+    def _writes(pyf_path, out_path):
+        pass
+    if _output_clash(_writes, (), {"pyf_path": pyf_path,
+                                   "out_path": os.path.join(out_dir, f"figure.{image_format}")}):
+        return (f"ERROR: figure.{image_format} in {out_dir} is a source image of the figure, and the bundle "
+                f"writes a file of that name. Give a new, empty folder as out_dir. Nothing was written.")
+    # only an earlier bundle's figure is this tool's to replace
+    if os.path.exists(os.path.join(out_dir, f"figure.{image_format}")) \
+            and not os.path.isfile(os.path.join(out_dir, "MANIFEST.txt")):
+        return (f"ERROR: {out_dir} already holds a figure.{image_format} that is not from an earlier bundle. "
+                f"Give a new folder as out_dir, e.g. {_free_folder(out_dir)}. Nothing was written.")
     os.makedirs(sources_dir, exist_ok=True)
 
     try:
@@ -1636,15 +1659,24 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
 
     # ── render the figure ────────────────────────────────────────────────────
     fig_out = os.path.join(out_dir, f"figure.{image_format}")
-    # a figure.png left by an earlier run was reported as freshly rendered when this
-    # render failed: it is removed first, and success is the render's own answer
-    if os.path.isfile(fig_out):
-        try:
-            os.remove(fig_out)
-        except OSError:
-            pass
-    render = export_figure(pyf_path, fig_out, dpi=dpi)
-    figure_ok = os.path.isfile(fig_out) and not str(render).lstrip().startswith("ERROR")
+    # rendered beside it, then moved over; when that fails, the figure of the earlier bundle
+    # goes too: it would pass for this one
+    fd, fresh = tempfile.mkstemp(prefix="figure_", suffix=f".{image_format}", dir=out_dir)
+    os.close(fd)
+    render = export_figure(pyf_path, fresh, dpi=dpi)
+    figure_ok = os.path.isfile(fresh) and not str(render).lstrip().startswith("ERROR")
+    try:
+        if figure_ok:
+            os.replace(fresh, fig_out)
+        else:
+            for old in (fresh, fig_out):
+                if os.path.isfile(old):
+                    os.remove(old)
+    except OSError as e:                     # e.g. the old one is open in a viewer
+        render = f"ERROR: could not write {fig_out}: {e.strerror or e}" if figure_ok else render
+        figure_ok = False
+        if os.path.isfile(fresh):
+            os.remove(fresh)
 
     # ── per-panel source files + manifest ────────────────────────────────────
     manifest_lines = [f"Source data for: {os.path.basename(pyf_path)}", ""]
@@ -1667,7 +1699,8 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
         srcs = [_located(s) for s in _panel_source_files(fn, script)]
         copied = []
         for s in srcs:
-            if os.path.isfile(s):
+            if os.path.exists(s):            # a local OME-Zarr image is a folder
+                s = str(s).rstrip("/\\")
                 base = f"{tag}__{os.path.basename(s)}"
                 dest = base
                 k = 1
@@ -1676,15 +1709,23 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                     k += 1
                 used_names.add(dest)
                 try:
-                    shutil.copy2(s, os.path.join(sources_dir, dest))
+                    if os.path.isdir(s):
+                        shutil.copytree(s, os.path.join(sources_dir, dest), dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(s, os.path.join(sources_dir, dest))
                     copied.append(dest)
                 except OSError as e:     # said, not dropped silently
                     copied.append(f"(could not copy {os.path.basename(str(s))}: {e.strerror or e})")
             else:
                 copied.append(f"(missing: {os.path.basename(str(s))})")
         # scripted panel with no on-disk source → save its script
-        if script and not any(os.path.isfile(s) for s in srcs):
-            sname = f"{tag}__script.py"
+        if script and not any(os.path.exists(s) for s in srcs):
+            # two panels of one lettered row have the same tag
+            sname, k = f"{tag}__script.py", 1
+            while sname in used_names:
+                sname = f"{tag}_{k}__script.py"
+                k += 1
+            used_names.add(sname)
             try:
                 with open(os.path.join(sources_dir, sname), "w", encoding="utf-8") as f:
                     f.write(script)
@@ -1764,6 +1805,40 @@ def _panel_scalebar_info(img: ET.Element):
     return {"width": w, "legend": legend or None}
 
 
+def _numbered(adj):
+    """(how many of its type came before, adjustment) for each one: a panel can hold two
+    brightness changes."""
+    seen: dict[str, int] = {}
+    for a in adj:
+        yield seen.get(a["type"], 0), a
+        seen[a["type"]] = seen.get(a["type"], 0) + 1
+
+
+_DRAWING_NAMES = {"Rectangle2D": "rectangle", "Square2D": "square", "Ellipse2D": "ellipse",
+                  "Circle2D": "circle", "Line2D": "line/arrow", "Polygon2D": "polygon",
+                  "PolyLine2D": "polyline", "Freehand2D": "freehand", "Image2D": "inset"}
+
+
+def _panel_drawings(img: ET.Element) -> list[tuple[str, str]]:
+    """(kind, all its stored values) of the ROIs, arrows, brackets and insets on a panel;
+    texts and scale bars are compared on their own."""
+    annots = img.find("annotations")
+    if annots is None:
+        return []
+
+    def value(el):
+        # "5" and "5.0" are the same, and so are an empty field and one not written
+        v = _decode(el.text)
+        if v in (None, "", False, 0) or el.tag in ("ID", "id"):
+            return None
+        if isinstance(v, (int, float)):
+            return f"{v:g}"
+        return os.path.basename(v) if el.tag == "filename" and isinstance(v, str) else str(v)
+    return sorted((_DRAWING_NAMES.get(a.tag, a.tag),
+                   "|".join(f"{c.tag}={value(c)}" for c in a.iter() if value(c) is not None))
+                  for a in annots if a.tag not in ("TAText2D", "ScaleBar"))
+
+
 def _diff_panel_signatures(pyf_path: str) -> list[dict]:
     """One comparable signature per real panel: file, labels, scale bar,
     adjustments, pixel size and (best-effort) geometry."""
@@ -1807,7 +1882,10 @@ def _diff_panel_signatures(pyf_path: str) -> list[dict]:
             "file": base,
             "labels": _panel_labels_texts(img),
             "scale_bar": _panel_scalebar_info(img),
-            "adjustments": sorted(a["type"] for a in adj),
+            # what each one says, not only its type: 0-255 -> 0-100 was "no differences"
+            "adjustments": {a["type"] + (f" {j}" if j else ""): (a["text"], repr(a["detail"]))
+                            for j, a in _numbered(adj)},
+            "drawings": _panel_drawings(img),
             "px_to_unit": pxu,
             "geometry": geom,
         })
@@ -1862,15 +1940,30 @@ def _match_and_diff(old_sigs, new_sigs, move_tol: float = 2.0):
             changes.append({"type": "label_changed", "panel": f,
                             "detail": f"labels on '{f}': {o['labels']} -> {nw['labels']}"})
         if o["adjustments"] != nw["adjustments"]:
-            added_adj = sorted(set(nw["adjustments"]) - set(o["adjustments"]))
-            removed_adj = sorted(set(o["adjustments"]) - set(nw["adjustments"]))
+            oa, na = o["adjustments"], nw["adjustments"]
+            added_adj = sorted(set(na) - set(oa))
+            removed_adj = sorted(set(oa) - set(na))
             det = []
             if added_adj:
                 det.append("added " + ", ".join(added_adj))
             if removed_adj:
                 det.append("removed " + ", ".join(removed_adj))
+            for t in sorted(set(oa) & set(na)):
+                if oa[t] != na[t]:
+                    # the sentence when it tells them apart, else the stored values
+                    was, now = (oa[t][0], na[t][0]) if oa[t][0] != na[t][0] else (oa[t][1], na[t][1])
+                    det.append(f"{t} changed: {was} -> {now}")
             changes.append({"type": "adjustment_changed", "panel": f,
                             "detail": f"'{f}': " + "; ".join(det)})
+        if o["drawings"] != nw["drawings"]:
+            from collections import Counter
+            old_d, new_d = Counter(o["drawings"]), Counter(nw["drawings"])
+            gone = Counter(kind for kind, _ in (old_d - new_d).elements())
+            come = Counter(kind for kind, _ in (new_d - old_d).elements())
+            det = [f"{n} {kind}(s) {what}" for what, c in
+                   (("changed", gone & come), ("added", come - gone), ("removed", gone - come))
+                   for kind, n in sorted(c.items())]
+            changes.append({"type": "drawing_changed", "panel": f, "detail": f"on '{f}': " + ", ".join(det)})
         if o["px_to_unit"] != nw["px_to_unit"]:
             changes.append({"type": "pixel_size_changed", "panel": f,
                             "detail": f"pixel size on '{f}': {o['px_to_unit']} -> {nw['px_to_unit']}"})

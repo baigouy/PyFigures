@@ -750,6 +750,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _port_open(host: str, port: int) -> bool:
+    # "every address" cannot be connected to on Windows: ask this computer's own
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(str(host).strip("[]"), str(host).strip("[]"))
     try:
         with socket.create_connection((host, port), timeout=0.5):
             return True
@@ -856,8 +858,8 @@ def start_http(port: int = DEFAULT_PORT, host: str = "127.0.0.1", python: str | 
         return f"ERROR: port {port} is already in use; choose another port."
     os.makedirs(os.path.dirname(state_path()), exist_ok=True)
     log_path = log_path or os.path.join(os.path.dirname(state_path()), "mcp_http.log")
-    cmd = [python or sys.executable, "-m", "pyfigures.mcp_server",
-           "--transport", "http", "--host", host, "--port", str(port)] \
+    entry = server_entry(python)           # in a standalone app: the app with --mcp-server
+    cmd = [entry["command"], *entry["args"], "--transport", "http", "--host", host, "--port", str(port)] \
         + (["--allow-remote"] if allow_remote else [])
     env = dict(os.environ)
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

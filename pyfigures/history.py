@@ -93,18 +93,31 @@ def _short(value):
 
 
 def entries(pyf_path: str) -> list[dict]:
-    """Every logged call for the figure, oldest first."""
+    """Every logged call for the figure, oldest first. A line cut short (a crash, a partial
+    OneDrive sync) is skipped: it made undo_last fail for the figure from then on."""
+    found = []
     try:
-        with open(_log_path(pyf_path), encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+        with open(_log_path(pyf_path), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and "n" in entry:
+                    found.append(entry)
     except OSError:
         return []
+    return found
 
 
 def _append(pyf_path: str, entry: dict) -> None:
     os.makedirs(history_dir(pyf_path), exist_ok=True)
-    with open(_log_path(pyf_path), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(_log_path(pyf_path), "ab+") as f:
+        if f.tell():                       # after a line cut short: start a new one
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def _reserve(pyf_path: str, n: int) -> tuple[int, str]:

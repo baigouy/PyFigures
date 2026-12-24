@@ -598,11 +598,36 @@ def _sync_raw_sizes(root: ET.Element) -> int:
     return n
 
 
+class UnsavableTextError(ValueError):
+    """Text a .pyf cannot hold; nothing was saved. The tool wrapper answers it as an ERROR."""
+
+
+_NOT_XML = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+# what JSON makes of a LaTeX command written with one backslash
+_LOST_BACKSLASH = {"\x08": "\\b (as in \\beta)", "\x0c": "\\f (as in \\frac)"}
+
+
+def _check_xml_text(text: str) -> None:
+    """Refuse control characters: "$\\beta$" sent with one backslash is a backspace + "eta",
+    and the saved figure could not be opened any more."""
+    m = _NOT_XML.search(text)
+    if m is None:
+        return
+    near = text[max(0, m.start() - 15):m.end() + 15].replace("\n", " ")
+    lost = _LOST_BACKSLASH.get(m.group())
+    raise UnsavableTextError(
+        f"the text holds a control character that a figure file cannot store, near {near!r}"
+        + (f": it was probably {lost}. In JSON write two backslashes (\\\\beta), or the character itself (β)"
+           if lost else "")
+        + ". Nothing was changed.")
+
+
 def _save(tree: ET.ElementTree, pyf_path: str, recompute: bool = False):
     _sync_raw_sizes(tree.getroot())
     ET.indent(tree, space="  ")
     buf = io.StringIO()
     tree.write(buf, encoding="unicode", xml_declaration=True)
+    _check_xml_text(buf.getvalue())
     _atomic_write_text(pyf_path, buf.getvalue())
     # source snapshot (<figure>.sources.json): report files that changed since
     # the previous save, then make the current files the reference
@@ -1444,8 +1469,8 @@ def _scale_bar_length_error(img: ET.Element, bar_width_in_units: float,
             px = 0
     if not px or px <= 0 or bar_width_in_units <= 0:
         return None
+    size = _visible_size(img)
     if bar_width_in_units / px < 1:
-        size = _raw_size_from_file(_first_filename(img))
         hint = ""
         if size:
             hint = (f" The image is {size[0] * px:g} {unit} wide: a bar of about a fifth of it is "
@@ -1453,19 +1478,9 @@ def _scale_bar_length_error(img: ET.Element, bar_width_in_units: float,
         return (f"a {bar_width_in_units:g} {unit} bar is {bar_width_in_units / px:.2g} px at {px:g} {unit}/px: "
                 f"shorter than one pixel, it would not be seen (only its label).{hint} Check the unit "
                 f"too: a larger one (mm, cm) may be what this image needs.")
-    size = _raw_size_from_file(_first_filename(img))
     if not size:
         return None
-
-    def _c(name):
-        try:
-            return max(0, int(float(_child_text(img, name) or 0)))
-        except (TypeError, ValueError):
-            return 0
-
-    visible = size[0] - _c("crop_left") - _c("crop_right")
-    if visible <= 0:
-        return None
+    visible = size[0]
     bar_px = bar_width_in_units / px
     if bar_px < visible:
         return None
@@ -1523,18 +1538,12 @@ def _scale_bar_small_note(img: ET.Element, bar_width_in_units: float, px_to_unit
             px = float(_child_text(img, "px_to_unit_conversion_factor") or 0) / (unit_factor or 1.0)
         except (TypeError, ValueError):
             return ""
-    size = _raw_size_from_file(_first_filename(img))
+    size = _visible_size(img)
     if not px or px <= 0 or not size or not bar_width_in_units or bar_width_in_units <= 0:
         return ""
-
-    def _c(name):
-        try:
-            return max(0, int(float(_child_text(img, name) or 0)))
-        except (TypeError, ValueError):
-            return 0
-    visible = size[0] - _c("crop_left") - _c("crop_right")
+    visible = size[0]
     bar_px = bar_width_in_units / px
-    if visible <= 0 or bar_px >= 0.03 * visible:
+    if bar_px >= 0.03 * visible:
         return ""
     return (f" WARNING: the bar is only {bar_px:.0f} px of a {visible} px wide image "
             f"({100 * bar_px / visible:.1f} %): hard to see. If the user gave no length, about a fifth "
@@ -3016,14 +3025,19 @@ def _write_stats(pyf_path: str, entries: list):
                        json.dumps(entries, ensure_ascii=False, indent=2))
 
 
-def _plot_stats_key(csv, kind) -> tuple:
-    return (os.path.normcase(os.path.abspath(str(csv or ""))), str(kind or ""))
+def _plot_stats_key(d: dict) -> tuple:
+    """What tells a data plot from the others: *d* is its settings or its entry in the
+    statistics record. The table and kind alone mixed up plots of the same table (one
+    panel per day: editing one dropped the tests of the others)."""
+    return (os.path.normcase(os.path.abspath(str(d.get("csv") or ""))), str(d.get("kind") or ""),
+            tuple(str(c) for c in d.get("columns") or ()),
+            *(str(d.get(k) or "") for k in ("where", "facet", "facet_row")))
 
 
-def _figure_plot_keys(root) -> set:
-    """(table, kind) of every data-plot panel of the figure (insets included)."""
+def _figure_plot_keys(root) -> list:
+    """The _plot_stats_key of every data-plot panel of the figure (insets included)."""
     from pyfigures.assistant.plot_info import parse_data_plot
-    keys = set()
+    keys = []
     for img in root.iter("Image2D"):
         script = _decode(_child_text(img, "custom_loading_script"))
         if script in (None, "", "None"):
@@ -3033,7 +3047,7 @@ def _figure_plot_keys(root) -> set:
         except Exception:
             spec = None
         if spec and spec.get("csv"):
-            keys.add(_plot_stats_key(spec["csv"], spec.get("kind")))
+            keys.append(_plot_stats_key(spec))
     return keys
 
 
@@ -3051,7 +3065,7 @@ def _current_stats(pyf_path: str, root=None) -> list:
             return entries
     keys = _figure_plot_keys(root)
     return [e for e in entries if e.get("source") != "data_plot"
-            or _plot_stats_key(e.get("csv"), e.get("kind")) in keys]
+            or _plot_stats_key(e) in keys]
 
 
 def _prune_stats(pyf_path: str, root=None):
@@ -3062,12 +3076,21 @@ def _prune_stats(pyf_path: str, root=None):
         _write_stats(pyf_path, kept)
 
 
-def _replace_plot_stats(pyf_path: str, old_csv, old_kind, entry: dict | None):
-    """A data plot was edited: its entry (by its former table and kind) gives way to
-    *entry* (None when it no longer has statistics)."""
-    old = _plot_stats_key(old_csv, old_kind)
-    entries = [e for e in _read_stats(pyf_path) if e.get("source") != "data_plot"
-               or _plot_stats_key(e.get("csv"), e.get("kind")) != old]
+def _replace_plot_stats(pyf_path: str, old: dict, new: dict, entry: dict | None):
+    """A data plot was edited from the settings *old* to *new* (the figure is saved): its
+    former entry gives way to *entry* (None when it no longer has statistics)."""
+    before = _plot_stats_key(old)
+    entries = _read_stats(pyf_path)
+    same = [e for e in entries if e.get("source") == "data_plot" and _plot_stats_key(e) == before]
+    # a copy of the plot still drawn with the former settings keeps its entry
+    try:
+        still = _figure_plot_keys(ET.parse(pyf_path).getroot()).count(before)
+    except (ET.ParseError, OSError):
+        still = 0
+    if _plot_stats_key(new) == before:
+        still -= 1                          # the edited plot itself (only its test changed)
+    gone = {id(e) for e in same[:max(0, len(same) - max(0, still))]}
+    entries = [e for e in entries if id(e) not in gone]
     if entry:
         entries.append(entry)
     _write_stats(pyf_path, entries)
@@ -3403,6 +3426,26 @@ def _rotated_size(w: float, h: float, theta: float) -> tuple[float, float]:
     a = math.radians(theta or 0.0)
     c, s = abs(math.cos(a)), abs(math.sin(a))
     return w * c + h * s, w * s + h * c
+
+
+def _visible_size(img: ET.Element, raw=None) -> tuple[int, int] | None:
+    """(width, height) in image pixels of what panel *img* shows: the raw size, rotated,
+    minus the crop (counted on the rotated image, as the renderer does). None when the
+    size cannot be read or the crop leaves nothing. *raw*: the raw size, when known."""
+    size = raw or _raw_size_from_file(_first_filename(img))
+    if not size:
+        return None
+
+    def _num(name):
+        try:
+            return float(_child_text(img, name) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    w, h = _rotated_size(size[0], size[1], _num("theta"))
+    w -= max(0, int(_num("crop_left"))) + max(0, int(_num("crop_right")))
+    h -= max(0, int(_num("crop_top"))) + max(0, int(_num("crop_bottom")))
+    w, h = int(round(w)), int(round(h))
+    return (w, h) if w > 0 and h > 0 else None
 
 
 def crops_for_new_rotation(size, theta0, crops: dict, theta1) -> dict:

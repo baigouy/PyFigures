@@ -442,12 +442,12 @@ def _tool_with_warnings(*t_args, **t_kwargs):
                      or _out_of_range_argument(fn, args, kwargs) or _output_clash(fn, args, kwargs))
             if clash:
                 return clash
-            from .core import ColorError
+            from .core import ColorError, UnsavableTextError
             _CALL_DEPTH.n = getattr(_CALL_DEPTH, "n", 0) + 1
             try:
                 res = fn(*args, **kwargs)
-            except ColorError as e:
-                # raised while reading the arguments, before anything is saved
+            except (ColorError, UnsavableTextError) as e:
+                # raised before anything is saved
                 res = f"ERROR: {e}"
             except FileNotFoundError as e:
                 # a clear answer instead of a raw "[Errno 2]" traceback text
@@ -483,12 +483,15 @@ def _tool_with_warnings(*t_args, **t_kwargs):
             if figures:
                 from pyfigures import history
                 before = {p: history.capture(p) for p in figures}
+            _CALL_DEPTH.client = True
             try:
                 res = inner(*args, **kwargs)
             except Exception as e:
                 res = f"ERROR: {type(e).__name__}: {e}"
                 _log_calls(fn, args, kwargs, figures, before, res)
                 raise
+            finally:
+                _CALL_DEPTH.client = False
             _log_calls(fn, args, kwargs, figures, before, res)
             if isinstance(res, str) and res.lstrip().startswith("ERROR"):
                 from mcp.server.fastmcp.exceptions import ToolError
@@ -514,6 +517,50 @@ def _log_calls(fn, args, kwargs, figures, before, res):
 
 
 mcp.tool = _tool_with_warnings
+
+
+def _called_by_client() -> bool:
+    """Whether the running tool is the one an MCP client asked for, not a call made by
+    another tool, a recipe or the GUI."""
+    return bool(getattr(_CALL_DEPTH, "client", False)) and getattr(_CALL_DEPTH, "n", 0) == 1
+
+
+def _unknown_arguments(tool, arguments) -> str | None:
+    """An ERROR naming the arguments *tool* does not have, or None. FastMCP drops them
+    without a word: transform_image(crop_lefft=20) answered as if the crop was done."""
+    import difflib
+    valid = []
+    accepted = set()
+    for name, field in tool.fn_metadata.arg_model.model_fields.items():
+        valid.append(field.alias or name)
+        accepted |= {name, field.alias or name}
+    unknown = [a for a in (arguments or {}) if a not in accepted]
+    if not unknown:
+        return None
+    named = []
+    for a in unknown:
+        close = difflib.get_close_matches(str(a), valid, n=1, cutoff=0.6)
+        named.append(repr(a) + (f" (did you mean {close[0]}?)" if close else ""))
+    return (f"ERROR: {tool.name} has no argument {', '.join(named)}. Its arguments: "
+            f"{', '.join(valid) or 'none'}. Nothing was changed.")
+
+
+def refuse_unknown_arguments(server: FastMCP) -> None:
+    """Every call *server* gets with an argument its tool does not have is an error."""
+    manager = server._tool_manager
+    call = manager.call_tool
+
+    async def call_tool(name, arguments, *args, **kwargs):
+        tool = manager.get_tool(name)
+        bad = _unknown_arguments(tool, arguments) if tool is not None else None
+        if bad:
+            from mcp.server.fastmcp.exceptions import ToolError
+            raise ToolError(bad)
+        return await call(name, arguments, *args, **kwargs)
+    manager.call_tool = call_tool
+
+
+refuse_unknown_arguments(mcp)
 
 
 # Warnings raised while a tool runs (e.g. a failed layout recompute). The tool

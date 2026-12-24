@@ -16,6 +16,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from pyfigures.assistant.categorized_mcp import CATEGORIES, category_for
+from pyfigures.mcp_tools.app import refuse_unknown_arguments
 
 INSTRUCTIONS = (
     "Inspect, create and edit PyFigures .pyf scientific-figure files (and posters). "
@@ -23,7 +24,7 @@ INSTRUCTIONS = (
     "find_pyfigures_tools(query=the user's words, in English) gives matching operations (the best one "
     "with its exact argument schema; search another's name for its schema), "
     "use_pyfigures_tool(tool_name, arguments) runs one. "
-    "Never guess an operation or argument name: search first; a wrong argument returns the schema. "
+    "Never guess an operation or argument name: search first; a wrong argument returns the valid ones. "
     "Start with describe_figure on an existing figure, create_figure for a new one. "
     "The figure open in the PyFigures window (not a file): use_pyfigures_tool('live_window_setup').")
 
@@ -155,4 +156,5 @@ def build(full: FastMCP) -> FastMCP:
                                  "Nothing was changed.") from e
             raise
 
+    refuse_unknown_arguments(server)
     return server

@@ -297,7 +297,7 @@ def _lut_word(name):
     if name.upper() in _LUT_WORDS:
         return _LUT_WORDS[name.upper()]
     if name.upper().startswith("MATPLOTLIB_"):
-        return name.split("_", 1)[1].rstrip("_r").replace("_", " ") + " colour map"
+        return name.split("_", 1)[1].removesuffix("_r").replace("_", " ") + " colour map"
     return name.replace("_", " ").lower()
 
 

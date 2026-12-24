@@ -793,8 +793,9 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
             value = [str(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
             try:
                 from staplot import api as _api
-                names = [c.name for c in _api.table_from_csv(csv_abs, **_sel({"columns": columns, "where": where,
-                                                                         "skip_rows": skip_rows})).columns]
+                # the groups as they are drawn: numbers (doses 0 / 10 / 100) can name them
+                names = [c.name for c in _api.drawn_table(_api.table_from_csv(csv_abs, **_sel(
+                    {"columns": columns, "where": where, "skip_rows": skip_rows})), kind).columns]
             except ImportError:
                 names = None
             except Exception as e:
@@ -910,19 +911,21 @@ def _check_colour_names(csv_abs: str, kind: str, colors, sel: dict) -> str:
 
 def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True,
                           stats_mode: str = "auto", label=None, columns=None, where=None, skip_rows=None,
-                          facet=None, facet_row=None, control=None, subject=None):
+                          facet=None, facet_row=None, control=None, subject=None, order=None, rename=None):
     """(the figure's stats-provenance entry or None, a note for the reply, warnings) of a
     data plot: pairwise tests for bar/box/violin, two-way ANOVA for grouped, a
-    correlation for scatter. Shared by add_data_plot and the GUI's dropped tables."""
+    correlation for scatter. Shared by add_data_plot and the GUI's dropped tables.
+    *order*, *rename*: the plot's (a group left out of *order* is not tested)."""
     rec = None
     note = ""
-    _mode = {"auto": None, "parametric": True, "nonparametric": False}.get(stats_mode)
     try:
         from staplot import api as _api
         _ckw = _sel({"columns": columns, "where": where, "skip_rows": skip_rows, "subject": subject})
+        # the settings that change what is tested, as the plot itself takes them
+        _shown = {k: v for k, v in (("control", control), ("order", order), ("rename", rename)) if v}
         if facet:
             recs = _api.facet_stats(csv_abs, kind, facet, facet_row, only_significant=only_significant,
-                                    stats_mode=stats_mode, **_ckw, **({"control": control} if control else {}))
+                                    stats_mode=stats_mode, **_ckw, **_shown)
             entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
                      "facet": facet, "facet_row": facet_row, **_ckw,
                      "facets": {k: {f: r.get(f) for f in ("test", "omnibus", "comparisons", "effects",
@@ -931,46 +934,21 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
                                 for k, r in recs.items()}}
             tests = sorted({str(r.get("test")) for r in recs.values() if r.get("test")})
             return entry, f" — {len(recs)} facets, each tested ({', '.join(tests)})", []
-        if kind == "paired":
-            rec = _api.paired_test(_api.table_from_csv(csv_abs, **_ckw), only_significant=only_significant,
-                                   parametric=_mode)
-        elif kind in ("bar", "box", "violin"):
-            _t = _api.table_from_csv(csv_abs, **_ckw)
-            if subject:
-                from staplot.stats.nested import means_table
-                _t = means_table(_t)
-            rec = _api.auto_test(_t, only_significant=only_significant,
-                                 **({"control": control} if control else {}),
-                                 parametric=_mode)
-        elif kind == "stacked":
-            from staplot.plots.extras import chi_square, plot_stacked
-            import matplotlib.pyplot as _plt
-            _fig, counts = plot_stacked(_api.grouped_table_from_csv(csv_abs, **_ckw))
-            _plt.close(_fig)
-            rec = chi_square(counts["counts"])
+        rec = _api.csv_stats(csv_abs, kind, only_significant=only_significant, stats_mode=stats_mode,
+                             **_ckw, **_shown)
+        if kind == "stacked":
             if "error" not in rec:
                 entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
-                         "test": rec["test"], "p": rec["p"], "counts": counts["counts"], **_ckw}
+                         "test": rec["test"], "p": rec["p"], "counts": rec["counts"], **_ckw}
                 return entry, f" — {rec['test']} of the counts, p={rec['p']:.3g}", []
             return None, f" (no test: {rec['error']})", []
         elif kind == "dose_response":
-            from staplot.plots.extras import fit_logistic4
-            groups = _api.table_from_csv(csv_abs, **_ckw).group_arrays()
-            names = list(groups)
-            fits = {n: fit_logistic4(groups[names[0]], groups[n]) for n in names[1:]}
+            fits = rec["fits"]
             entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
                      "test": "4-parameter logistic fit", "fits": fits, **_ckw}
             ok = [f"{n}: EC50 {f['ec50']:.3g}" for n, f in fits.items() if "error" not in f]
-            return entry, (" — " + "; ".join(ok)) if ok else " (the fit did not converge)", []
-        elif kind in _TWO_FACTOR_KINDS:
-            gt = _api.grouped_table_from_csv(csv_abs, **_ckw)
-            rec = _api.two_way_test(gt)
-            if kind == "split_violin" and "error" not in rec:
-                rec["split_comparisons"] = _api.split_pair_tests(*_api.split_parts(gt), parametric=_mode)
-            elif "error" not in rec and hasattr(_api, "within_x_tests"):
-                rec["within_x"] = _api.within_x_tests(gt, parametric=_mode, only_significant=only_significant)
-        elif kind == "scatter":
-            rec = _api.correlation_test(_api.table_from_csv(csv_abs, **_ckw))
+            return (entry, (" — " + "; ".join(ok)) if ok else " (the fit did not converge)",
+                    list(rec.get("warnings") or []))
     except Exception as e:
         return None, f" (stats provenance skipped: {type(e).__name__})", []
     if not rec or "error" in rec:
@@ -983,6 +961,8 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
         entry["where"] = str(where)
     if skip_rows is not None:
         entry["skip_rows"] = int(skip_rows)
+    if subject:
+        entry["subject"] = str(subject)
     warnings: list[str] = []
     if kind in ("bar", "box", "violin", "paired"):
         entry.update(omnibus=rec.get("omnibus"), correction=rec.get("correction"),
@@ -1527,7 +1507,7 @@ def add_data_plot(
                                                                   stats_mode, label, **_ckw,
                                                                   facet=facets.get("facet"),
                                                                   facet_row=facets.get("facet_row"),
-                                                                  control=layout.get("control"))
+                                                                  **{k: layout.get(k) for k in _TESTED_LAYOUT})
         if entry:
             _append_stats_entry(pyf_path, entry)
 
@@ -1597,6 +1577,9 @@ def match_display_range(
         missing = sorted(wanted - found)
         if missing:
             return f"ERROR: no image panel shows {missing}. Nothing was changed."
+    if not chosen:
+        return ("ERROR: the figure has no image panel to set a display range on (plots and drawings are "
+                "left alone). Nothing was changed.")
     if len(chosen) < 2 and min_value is None:
         return "ERROR: a shared range needs at least two image panels. Nothing was changed."
     dtypes = set()
@@ -1936,22 +1919,34 @@ def describe_table(csv_path: str, sheet: str | None = None, rows: int = 5,
 @mcp.tool()
 def summarize_table(csv_path: str, value: str | None = None, by: list[str] | str | None = None,
                     where: str | None = None, sheet: str | None = None,
-                    skip_rows: int | None = None, out_path: str | None = None) -> str:
+                    skip_rows: int | None = None, out_path: str | None = None,
+                    overwrite: bool = False) -> str:
     """Numbers of a data table by group, with pandas: n, mean, sd, sem, median, min and
     max of *value* for each combination of the *by* columns ("mean area per genotype and
-    sex", "how many cells per day?"). Read-only; nothing is plotted or changed.
+    sex", "how many cells per day?"). The table and the figure are not changed.
 
     *value*: a number column (None = every number column). *by*: one column or a list
       (None = the whole table). *where*: rows to keep, as a pandas query
       ("day == 3", "treatment == 'drug' and area > 100"; backquote names with spaces:
       "`cells per field` > 30"). *sheet*: an Excel sheet, an SQLite table or query.
     *out_path*: also save the summary there (.csv, .xlsx: one sheet per value), e.g. for
-      the source data of a figure; nothing else is written.
+      the source data of a figure; nothing else is written. An existing file is refused
+      unless *overwrite* (the table itself always).
     """
     import pandas as pd
     df, table, bad = _read_any_table(csv_path, sheet, skip_rows)
     if bad:
         return f"ERROR: {bad}"
+    if out_path and os.path.exists(str(out_path)):
+        from .workflow import _free_path
+        source = str(csv_path).split("::", 1)[0]
+        if os.path.exists(source) and os.path.samefile(source, str(out_path)):
+            return (f"ERROR: {out_path} is the table itself: the summary would replace the data. Nothing "
+                    f"was saved; out_path={_free_path(os.path.abspath(str(out_path)))!r} is free.")
+        if not overwrite:
+            return (f"ERROR: {out_path} already exists. Nothing was saved; "
+                    f"out_path={_free_path(os.path.abspath(str(out_path)))!r} is free, or overwrite=true "
+                    f"replaces it if the user agrees.")
     low = {str(c).lower(): c for c in df.columns}
 
     def col(name):
@@ -3102,7 +3097,8 @@ def set_lut(
         # Per-channel + hot-spot removal combined
         '{"per_channel": true, "ignore_hot_spots": 0.01}'
 
-      Pass ``null`` to clear normalization (revert to default auto-scaling).
+      Omitted / ``null``: the normalization stays as it is (configure_image
+      clear_normalization=true removes it).
 
     *group_path*: [] for free-canvas, [0] for top-level group 0, [0,1] sub-group.
     *image_index*: 0-based index among Image2D elements at that location.
@@ -3146,6 +3142,15 @@ def set_lut(
     luts_encoded, unknown = _canonical_lut_names(luts)
     if unknown:
         return "ERROR: " + "; ".join(unknown) + " (list_luts lists every LUT name)"
+    merge = _decode_text(_child_text(img, "custom_loading_script"))
+    if merge.startswith(_MERGE_MARKER):
+        # its colours are in its script: a LUT stored on the panel changed nothing
+        bad, changed = _set_merge_luts(container, img, merge, luts_encoded, cleared, normalization)
+        if bad:
+            return f"ERROR: {bad} Nothing was changed."
+        _save(tree, pyf_path)
+        loc = "canvas" if not group_path else f"group {group_path}"
+        return f"Image {image_index} in {loc} (channel merge): {'; '.join(changed)}."
     n_file = _channel_count_from_file(_first_filename(img))
     if n_file and len(luts) > n_file:
         # the extra LUTs were stored for channels that do not exist
@@ -3161,7 +3166,8 @@ def set_lut(
     luts_encoded = [None if i in cleared else current[i] if new is None and i < len(current) else new
                     for i, new in enumerate(luts_encoded)]
     kept = []
-    if n_file and 1 < len(luts_encoded) < n_file:
+    if n_file and len(luts_encoded) < n_file and (
+            len(luts_encoded) > 1 or (not cleared and (not luts_encoded or any(current[1:])))):
         # ["MAGENTA", "GREEN"] on a 3-channel merge stored a list one short and
         # channel 3 was drawn in a default colour (Mistral Large 4, Figure 3
         # trial, 2026-11-03): the channels not given keep their LUT, and it is said
@@ -3225,6 +3231,55 @@ def set_lut(
     return f"Image {image_index} in {loc}: {', '.join(changed)}.{warning}"
 
 
+_MERGE_COLORS = re.compile(r"^_colors = (\[.*\])$", re.M)
+
+
+def _merge_colours(script: str) -> list[tuple] | None:
+    """The channel colours (r, g, b in 0..1) of a channel-merge script, or None."""
+    import ast
+    m = _MERGE_COLORS.search(script)
+    return [tuple(c) for c in ast.literal_eval(m.group(1))] if m else None
+
+
+def _recolour_merge_script(script: str, colours: list[tuple]) -> str:
+    lit = "[" + ", ".join(repr(tuple(float(v) for v in c)) for c in colours) + "]"
+    return _MERGE_COLORS.sub(lambda m: f"_colors = {lit}", script, count=1)
+
+
+def _colour_rgb(name: str) -> tuple:
+    """A colour word as (r, g, b) in 0..1 (gray = white: the full intensity)."""
+    ci = _color_to_int(name if name not in ("grey", "gray") else "white")
+    return (ci >> 16 & 0xFF) / 255., (ci >> 8 & 0xFF) / 255., (ci & 0xFF) / 255.
+
+
+def _set_merge_luts(container, img, script, luts, cleared, normalization) -> tuple[str, list[str]]:
+    """set_lut on a channel merge: (error, what changed)."""
+    from .stacks import _COLOR_LUTS, _sync_split_colours
+    colours = _merge_colours(script)
+    if colours is None:
+        return "this merge's script was changed by hand: edit its colours with set_script.", []
+    if normalization is not None:
+        return ("a channel merge is stretched when it is made: use add_channel_merge(normalization=...) "
+                "to change that, not set_lut."), []
+    word = {lut: c for c, lut in _COLOR_LUTS.items() if c not in ("grey", "white")}
+    bad = [lut for lut in luts if lut is not None and lut not in word]
+    if cleared or bad:
+        return (f"the channels of a merge take a plain colour ({', '.join(sorted(word.values()))}), not "
+                f"{', '.join(bad) or 'NONE'}."), []
+    if len(luts) > len(colours):
+        return f"{len(luts)} colours for a merge of {len(colours)} channels.", []
+    if not any(luts):
+        return "no colour was given.", []
+    new = [_colour_rgb(word[luts[i]]) if i < len(luts) and luts[i] else c for i, c in enumerate(colours)]
+    _set_child_text(img, "custom_loading_script", _encode_str(_recolour_merge_script(script, new)))
+    changed = ["channel colours " + ", ".join(_lut_name(c) for c in new)]
+    synced = _sync_split_colours(container, img, [luts[i] if i < len(luts) else None
+                                                  for i in range(len(colours))])
+    if synced:
+        changed.append("channel split matched: " + ", ".join(synced))
+    return "", changed
+
+
 def _plot_script_refusal(img) -> str | None:
     """A panel drawn by a plotting script (a matplotlib figure, a data plot)
     has no channels: a LUT stored on it changes nothing visible ("invert the
@@ -3277,6 +3332,9 @@ def invert_lut(
     refusal = _plot_script_refusal(img)
     if refusal:
         return refusal
+    if _decode_text(_child_text(img, "custom_loading_script")).startswith(_MERGE_MARKER):
+        return ("ERROR: a channel merge has no LUT to invert: its channels take plain colours "
+                "(set_lut changes them). Nothing was changed.")
     try:
         current = list(ast.literal_eval(_child_text(img, "LUTs") or "None") or [])
     except (ValueError, SyntaxError):
@@ -3356,20 +3414,21 @@ OKABE_ITO = ["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "
 
 def _plot_group_count(script: str) -> int | None:
     """How many groups (colours) the data plot of *script* draws, or None."""
-    m = re.search(r"^_csv = (.+)$", script, re.M)
-    kind = re.search(r"kind=('[a-z_]+')", script)
-    if not m:
-        return None
+    from pyfigures.assistant.plot_info import parse_data_plot
     try:
-        import ast
         from staplot import api as _api
-        csv = ast.literal_eval(m.group(1))
-        if kind and ast.literal_eval(kind.group(1)) in _TWO_FACTOR_KINDS:
-            import csv as _csvmod
-            with open(csv, newline="", encoding="utf-8-sig") as f:
-                rows = list(_csvmod.reader(f))[1:]
-            return len({r[1] for r in rows if len(r) >= 3}) or None
-        return len(_api.table_from_csv(csv).columns) or None
+        spec = parse_data_plot(script)
+        if not spec:
+            return None
+        # the table as the plot reads it: its columns, rows and skipped lines
+        sel = _sel({k: spec.get(k) for k in ("columns", "where", "skip_rows")})
+        facets = {str(spec[k]).lower() for k in ("facet", "facet_row") if spec.get(k)}
+        if facets and not sel.get("columns"):
+            sel["columns"] = [str(c) for c in _api.read_table(spec["csv"], spec.get("skip_rows")).columns
+                              if str(c).lower() not in facets]
+        if spec["kind"] in _TWO_FACTOR_KINDS:
+            return len(_api.grouped_table_from_csv(spec["csv"], **sel).row_labels) or None
+        return len(_api.table_from_csv(spec["csv"], **sel).columns) or None
     except Exception:
         return None
 
@@ -3391,14 +3450,33 @@ def _looks_like_photograph(path) -> bool:
 
 
 _PLOT_CALL = re.compile(r"(_api\.plot\(_tbl,)")
-_PLOT_COLORS = re.compile(r"colors=(None|\[[^\]]*\]),\s*")
 
 
 def _recolour_plot_script(script: str, plot_colors: list) -> str:
     """The data-plot script with its group colours set (old scripts have no
-    colors= argument: it is added)."""
-    if _PLOT_COLORS.search(script):
-        return _PLOT_COLORS.sub(lambda m: f"colors={plot_colors!r}, ", script, count=1)
+    colors= argument: it is added). The argument is found by parsing: colours given by
+    group name ({'WT': 'black'}) got a second colors=, and the panel no longer drew."""
+    import ast
+    try:
+        calls = [n for n in ast.walk(ast.parse(script)) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and n.func.attr in ("plot", "plot_facets")]
+    except SyntaxError:
+        calls = []
+    given = [kw for call in calls for kw in call.keywords if kw.arg == "colors"]
+    if given:
+        raw = script.encode("utf-8")                # ast counts columns in UTF-8 bytes
+        starts = [0]
+        for line in raw.split(b"\n"):
+            starts.append(starts[-1] + len(line) + 1)
+        given.sort(key=lambda kw: (kw.lineno, kw.col_offset), reverse=True)
+        for i, kw in enumerate(given):
+            a = starts[kw.lineno - 1] + kw.col_offset
+            b = starts[kw.value.end_lineno - 1] + kw.value.end_col_offset
+            if i == 0:
+                raw = raw[:a] + f"colors={plot_colors!r}".encode("utf-8") + raw[b:]
+            else:                                   # a figure saved with that second colors=
+                raw = raw[:a] + re.sub(rb"^\s*,[ \t]*", b"", raw[b:])
+        return raw.decode("utf-8")
     return _PLOT_CALL.sub(lambda m: f"{m.group(1)} colors={plot_colors!r},", script, count=1)
 
 
@@ -3442,10 +3520,7 @@ def set_figure_colors(pyf_path: str, colors: list[str], single_channel: str = "g
     if err:
         return f"ERROR: {err}"
     luts = [_COLOR_LUTS[c] for c in names]
-    rgb = []
-    for c in names:
-        ci = _color_to_int(c if c not in ("grey", "gray") else "white")
-        rgb.append(((ci >> 16 & 0xFF) / 255., (ci >> 8 & 0xFF) / 255., (ci & 0xFF) / 255.))
+    rgb = [_colour_rgb(c) for c in names]
 
     tree, root = _load(pyf_path)
     done = {"images": 0, "merges": 0, "plots": 0}
@@ -3480,14 +3555,12 @@ def set_figure_colors(pyf_path: str, colors: list[str], single_channel: str = "g
                 done["plots"] += 1
                 continue
             if script.startswith(_MERGE_MARKER):
-                m = re.search(r"^_colors = (\[.*\])$", script, re.M)
-                if m:
-                    cur = [tuple(c) for c in ast.literal_eval(m.group(1))]
+                cur = _merge_colours(script)
+                if cur:
                     new = [rgb[i] if i < len(rgb) else c for i, c in enumerate(cur)]
                     _note_extra(name, cur)
-                    lit = "[" + ", ".join(repr(tuple(float(v) for v in c)) for c in new) + "]"
-                    script = script[:m.start(1)] + lit + script[m.end(1):]
-                    _set_child_text(img, "custom_loading_script", _encode_str(script))
+                    _set_child_text(img, "custom_loading_script",
+                                    _encode_str(_recolour_merge_script(script, new)))
                     done["merges"] += 1
                     # the merge of a split from separate channel files: its singles follow
                     synced.extend(_sync_split_colours(
@@ -3572,28 +3645,31 @@ _STATS_FIELDS = ("csv", "kind", "annotate_stats", "only_significant", "stats_mod
                  "columns", "where", "skip_rows", "subject") + tuple(_FACET_KEYS)
 
 
+# the layout settings that change what is tested, or the names it is said with
+_TESTED_LAYOUT = ("control", "order", "rename")
+
+
 def _update_plot_stats(pyf_path, old: dict, new: dict, facets: dict, layout: dict):
     """edit_data_plot: the statistics record follows the plot (another kind, table,
     test mode, stats off). Only add_data_plot wrote it, so the Methods text kept
     the test of the plot as first made (review 2026-12-17)."""
     from .core import _read_stats, _replace_plot_stats, _plot_stats_key
     if all(old.get(k) == new.get(k) for k in _STATS_FIELDS) \
-            and old.get("control") == layout.get("control"):
+            and all((old.get(k) or None) == (layout.get(k) or None) for k in _TESTED_LAYOUT):
         return
-    before = _plot_stats_key(old.get("csv"), old.get("kind"))
+    before = _plot_stats_key(old)
     label = next((e.get("panel_label") for e in _read_stats(pyf_path)
-                  if e.get("source") == "data_plot"
-                  and _plot_stats_key(e.get("csv"), e.get("kind")) == before), None)
+                  if e.get("source") == "data_plot" and _plot_stats_key(e) == before), None)
     entry = None
     if new.get("annotate_stats", True) is not False:
         try:
             entry, _note, _warnings = data_plot_stats_entry(
                 new["csv"], new["kind"], new.get("only_significant", True), new.get("stats_mode") or "auto",
                 label, **_sel(new), facet=facets.get("facet"), facet_row=facets.get("facet_row"),
-                control=layout.get("control"))
+                **{k: layout.get(k) for k in _TESTED_LAYOUT})
         except Exception:
             entry = None
-    _replace_plot_stats(pyf_path, old.get("csv"), old.get("kind"), entry)
+    _replace_plot_stats(pyf_path, old, new, entry)
 
 
 def _decode_text(value) -> str:
@@ -3829,7 +3905,8 @@ def configure_image(
 
 def _image_plot_script(image_path: str, options: dict) -> str:
     """The script of an image-plot panel (staplot.api.image_plot)."""
-    kw = "".join(f", {k}={v!r}" for k, v in options.items() if v not in (None, "", False))
+    # (0 == False: vmin=0 was dropped, and the range then started at the image's minimum)
+    kw = "".join(f", {k}={v!r}" for k, v in options.items() if v is not None and v is not False and v != "")
     return f"""\
 # an image drawn with its coordinate axes (add_image_plot)
 try:

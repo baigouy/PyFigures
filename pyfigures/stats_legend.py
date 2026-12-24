@@ -38,6 +38,7 @@ def _test_name(test: str) -> str:
     """'One-way ANOVA + Tukey HSD' -> 'one-way ANOVA followed by Tukey's HSD test'."""
     t = str(test or "")
     t = t.replace(" + ", " followed by ").replace("Tukey HSD", "Tukey's HSD test")
+    t = t.replace("Games-Howell", "the Games-Howell test")
     t = t.replace("Dunn's test", "Dunn's test (Bonferroni)") if "Bonferroni" not in t else t
     proper = ("Mann", "Welch", "Kruskal", "Pearson", "Spearman", "Wilcoxon", "Friedman", "Dunnett", "Student")
     return t if t.startswith(proper) else t[:1].lower() + t[1:]
@@ -109,7 +110,10 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
         bits = []
         if kind == "bar" and bars:
             bits.append(bars)
-        n = _n_text(_groups(spec))
+        n = _n_text(rec.get("n") or _groups(spec))
+        if n and rec.get("unit"):
+            n += (f" (each the mean of one {spec.get('subject')}'s values; "
+                  f"{sum((rec.get('n_values') or {}).values())} values in all)")
         if n:
             bits.append(n)
         test = _test_name(rec.get("test")) + _omnibus(rec)

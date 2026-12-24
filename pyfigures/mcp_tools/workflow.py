@@ -30,10 +30,12 @@ from .core import (
     _corner_brightness,
     _decode,
     _iter_panel_elements,
+    _length_unit_factor,
     _load,
     _new_tatext2d,
     _save,
     _scale_bar_legend_html,
+    _scale_bar_length_error,
     _set_child_text,
     _top_groups,
     _unreadable_image,
@@ -49,6 +51,7 @@ from .content import (
     add_data_plot,
 )
 from .overlays import (
+    _default_bar_label,
     set_figure_caption,
 )
 
@@ -85,7 +88,7 @@ def _luts_for_preset(preset: str, n_channels: int) -> list[str] | None:
 def _try_read_image_info(filepath: str) -> dict:
     """Try to read channel count and pixel size from an image file.
 
-    Returns a dict with any of: channels (int), px_to_unit (float), unit (str).
+    Returns a dict with any of: channels (int), px_to_unit (µm per pixel), unit ("µm").
     Returns {} on failure or for unsupported formats.  Only .tif/.tiff files
     are currently supported (requires tifffile, which is already a dependency).
     """
@@ -95,6 +98,7 @@ def _try_read_image_info(filepath: str) -> dict:
         return {}
     try:
         import tifffile  # already a project dependency
+        from pyfigures.stack_info import _norm_unit
         with tifffile.TiffFile(filepath) as tif:
             info: dict = {}
             ij = tif.imagej_metadata or {}
@@ -120,14 +124,12 @@ def _try_read_image_info(filepath: str) -> dict:
                     val = xr.value
                     if isinstance(val, tuple) and len(val) == 2 and val[0] and val[1]:
                         px_per_unit = val[0] / val[1]
-                        if px_per_unit > 0:
-                            info["px_to_unit"] = 1.0 / px_per_unit
-                            info["unit"] = (
-                                unit_str
-                                .replace("micron", "µm")
-                                .replace("um", "µm")
-                                .replace("Âµm", "µm")  # encoding artefact sometimes seen
-                            )
+                        # in µm, as pixel sizes are stored (65 nm/px was read as 65 µm/px); a
+                        # unit that is no length known here ("pixel", "inch") is no calibration
+                        factor = _length_unit_factor(_norm_unit(str(unit_str).replace("Âµ", "µ")))
+                        if px_per_unit > 0 and factor:
+                            info["px_to_unit"] = factor / px_per_unit
+                            info["unit"] = "µm"
             return info
     except Exception:
         return {}
@@ -560,6 +562,12 @@ def create_figure_from_folder(
             if layout_l == "grid":
                 if num_cols is not None and num_rows is not None:
                     num_cols_eff, num_rows_eff = num_cols, num_rows
+                    if num_cols * num_rows < n:
+                        # 9 images in a 2 x 2 grid laid out 4 and said nothing of the others
+                        return (f"ERROR: a grid of {num_rows} row(s) x {num_cols} column(s) holds "
+                                f"{num_cols * num_rows} images, the folder has {n}. Give only num_cols or "
+                                f"num_rows (the other is computed), a larger grid, or a narrower pattern. "
+                                f"Nothing was created.")
                 elif num_cols is not None:
                     num_cols_eff = num_cols
                     num_rows_eff = math.ceil(n / num_cols_eff)
@@ -703,9 +711,10 @@ def _finalize_draft(pyf_path, letter_panels, placement, px_to_unit, sb_units,
         if annots is None:
             annots = ET.SubElement(img, "annotations")
         if px_to_unit and sb_units and is_raster:
-            _apply_scalebar_to_img(img, float(sb_units),
+            factor = _length_unit_factor(sb_unit) or 1.0        # both are stored in µm
+            _apply_scalebar_to_img(img, float(sb_units) * factor,
                                    f"{sb_units:g} {sb_unit}".strip(),
-                                   "bottom right", sb_color, float(px_to_unit))
+                                   "bottom right", sb_color, float(px_to_unit) * factor)
             bars += 1
         # a montage is ONE figure panel: letter its first frame only (each
         # panel of a channel split has its own letter)
@@ -759,6 +768,16 @@ def _auto_plot_kind(csv_path: str) -> str:
     return "bar"
 
 
+def _free_path(path: str) -> str:
+    """*path*, or the next free name when it exists: Draft.pyf, Draft_2.pyf, Draft_3.pyf."""
+    stem, ext = os.path.splitext(path)
+    k = 2
+    while os.path.exists(path):
+        path = f"{stem}_{k}{ext}"
+        k += 1
+    return path
+
+
 @mcp.tool()
 def draft_figure(
     folder: str,
@@ -793,7 +812,8 @@ def draft_figure(
     add_data_plot, set_scale_bar, resize_figure, set_figure_caption); call those
     directly for finer control.
 
-    *folder*: directory of source files. *out_pyf*: output figure path.
+    *folder*: directory of source files. *out_pyf*: output figure path; when that file
+    exists the next free name is used (Figure1_2.pyf) and returned as "output".
     *pattern*: glob to filter images (CSVs are always included).
     *plot_kind*: chart type for CSV panels ("auto"/"bar"/"box"/"violin"/"scatter"/
       "grouped"/"split_violin"); "auto" (default) draws an x-y table (two numeric columns, the
@@ -828,7 +848,8 @@ def draft_figure(
         count = max(0, int(count or 0))
     except (TypeError, ValueError):
         return f"ERROR: count is a number of images (got {count!r}). Nothing was changed."
-    out_pyf = os.path.abspath(out_pyf)
+    wanted = os.path.abspath(out_pyf)
+    out_pyf = _free_path(wanted)
 
     def _csvs_in(d):
         # Excel workbooks are tables too (first sheet); "~$book.xlsx" is Excel's lock file
@@ -855,6 +876,9 @@ def draft_figure(
 
     steps = []
     warnings = []
+    if out_pyf != wanted:
+        warnings.append(f"{os.path.basename(wanted)} already exists and was kept: this draft is "
+                        f"{os.path.basename(out_pyf)}")
     n_laid_out = 0
     if images:
         token = _PICK.set((count, pick) if count else None)
@@ -919,6 +943,9 @@ def draft_figure(
         rj = resize_figure(out_pyf, journal=journal, column=column)
         if not (isinstance(rj, str) and rj.startswith("ERROR")):
             steps.append(f"sized to {journal} {column}-column")
+        else:
+            warnings.append(f"NOT sized to {journal} ({column}): {rj[len('ERROR: '):]}")
+            journal = None
 
     if caption:
         set_figure_caption(out_pyf, _caption_stub(out_pyf), title="Figure")
@@ -1051,15 +1078,20 @@ def auto_configure_images(
         # Scale bar
         if set_scale_bar_from_metadata and "px_to_unit" in info:
             px_to_unit = info["px_to_unit"]
-            unit_str = info.get("unit", unit)
-            text = f"{scale_bar_width}{unit_str}"
-            legend_html = _scale_bar_legend_html(text, 16777215)  # white
-            action = _apply_scalebar_to_img(
-                img, scale_bar_width, legend_html, bar_placement, 16777215, px_to_unit
-            )
-            img_changed.append(
-                f"scale bar {action} ({text}, px_to_unit={px_to_unit:.5g})"
-            )
+            text = _default_bar_label(scale_bar_width, unit)
+            factor = _length_unit_factor(unit) or 1.0
+            _set_child_text(img, "px_to_unit_conversion_factor", str(float(px_to_unit)))
+            too_long = _scale_bar_length_error(img, scale_bar_width, None, unit, factor)
+            if too_long:
+                img_changed.append(f"NO scale bar: {too_long}")
+            else:
+                legend_html = _scale_bar_legend_html(text, 16777215)  # white
+                action = _apply_scalebar_to_img(
+                    img, scale_bar_width * factor, legend_html, bar_placement, 16777215, px_to_unit
+                )
+                img_changed.append(
+                    f"scale bar {action} ({text}, px_to_unit={px_to_unit:.5g} µm)"
+                )
 
         if img_changed:
             changed.append(f"  {loc}: {', '.join(img_changed)}")

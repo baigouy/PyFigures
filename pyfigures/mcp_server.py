@@ -182,6 +182,42 @@ def _children_die_with_me():
     return job          # kept open for the life of the process
 
 
+def _own_names() -> list[str]:
+    """The names and addresses other computers reach this one by."""
+    import socket
+    name = socket.gethostname()
+    names = [name, name.lower(), f"{name.lower()}.local"]
+    try:
+        import psutil
+        for addresses in psutil.net_if_addrs().values():
+            names += [a.address for a in addresses if a.family == socket.AF_INET]
+            names += [f"[{a.address.split('%')[0]}]" for a in addresses if a.family == socket.AF_INET6]
+    except Exception:
+        try:
+            names += socket.gethostbyname_ex(name)[2]
+        except OSError:
+            pass
+    return names
+
+
+def _transport_security(host: str):
+    """DNS-rebinding protection, set explicitly: a web page in the browser must not reach
+    the server through a name that resolves to 127.0.0.1. Listening for other computers
+    (--allow-remote), this computer's own names and addresses are accepted too: only the
+    local ones were, so every remote client was refused."""
+    from mcp.server.transport_security import TransportSecuritySettings
+    hosts = ["127.0.0.1", "localhost", "[::1]"]
+    bare = host.strip("[]")
+    if bare.lower() not in ("127.0.0.1", "localhost", "::1"):
+        if bare not in ("0.0.0.0", "::"):
+            hosts.append(f"[{bare}]" if ":" in bare else bare)
+        hosts += _own_names()
+    hosts = list(dict.fromkeys(hosts))
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                     allowed_hosts=[f"{h}:*" for h in hosts],
+                                     allowed_origins=[f"http://{h}:*" for h in hosts])
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="python -m pyfigures.mcp_server",
@@ -215,15 +251,7 @@ def main(argv=None):
                  f"add --allow-remote only on a network you trust")
     server.settings.host = a.host
     server.settings.port = a.port
-    if not a.allow_remote:
-        # DNS-rebinding protection, explicitly: a web page in the browser must not reach
-        # the server through a name that resolves to 127.0.0.1 (FastMCP only enables it
-        # when the host is local at construction; set here whatever the surface built)
-        from mcp.server.transport_security import TransportSecuritySettings
-        server.settings.transport_security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
-            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"])
+    server.settings.transport_security = _transport_security(a.host)
     server.run(transport="streamable-http" if a.transport == "http" else "sse")
 
 

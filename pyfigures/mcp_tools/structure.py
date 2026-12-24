@@ -19,6 +19,7 @@ from pathlib import Path
 from textwrap import indent
 from mcp.server.fastmcp import FastMCP, Image
 from .app import (
+    _called_by_client,
     _warn,
     mcp,
 )
@@ -58,6 +59,8 @@ from .core import (
     _new_group_elem,
     _new_image2d,
     _raw_size_from_file,
+    _visible_size,
+    _load_objects_lazy,
     _label_color_for,
     _same_labels,
     _store_target,
@@ -402,6 +405,25 @@ def reorder_children(pyf_path: str, group_path: list[int], new_order: list[int])
         return f"Group {group_path} children reordered to {new_order}."
 
 
+def _in_the_style_of(old: str, new: str) -> str:
+    """Plain text *new* in the markup of the label *old* it replaces: the colour is in the
+    markup, so a white label on a dark image became black. *new* with its own markup, or an
+    *old* made of several differently written parts: colour kept at most."""
+    if not new or re.search(r"<[a-zA-Z/!][^>]*>", new):
+        return new
+    text = re.sub(r"&(?!#?\w+;)", "&amp;", new).replace("<", "&lt;").replace(">", "&gt;")
+    # tags (and the CSS of a Qt document) at the odd places, text at the even ones
+    parts = re.split(r"(<style.*?</style>|<head.*?</head>|<[^>]+>)", old, flags=re.S | re.I)
+    if len(parts) == 1:
+        return new
+    filled = [i for i in range(0, len(parts), 2) if parts[i].strip()]
+    if len(filled) == 1:
+        parts[filled[0]] = text
+        return "".join(parts)
+    colours = {c.lower() for c in re.findall(r"<font[^>]*\bcolor=[\"']?([#\w]+)", old, re.I)}
+    return f"<font color={colours.pop()}>{text}</font>" if len(colours) == 1 else new
+
+
 @mcp.tool()
 def set_annotation_text(
     pyf_path: str,
@@ -415,7 +437,8 @@ def set_annotation_text(
     *group_path*: [] for free-canvas, [0] for top-level group 0, [0,1] sub-group.
     *image_index*: 0-based index among Image2D elements at that location.
     *annotation_index*: 0-based index among TAText2D elements on that image.
-    *html_text*: new label text — plain text or Qt HTML.
+    *html_text*: new label text — plain text (the label keeps its colour, size and
+      style) or Qt HTML (used as given).
     """
     tree, root = _load(pyf_path)
     container, err = _get_container(root, group_path)
@@ -430,7 +453,8 @@ def set_annotation_text(
     ta_list = list(annotations.findall("TAText2D"))
     if not 0 <= annotation_index < len(ta_list):
         return f"ERROR: annotation_index {annotation_index} out of range ({len(ta_list)} annotations)."
-    _set_child_text(ta_list[annotation_index], "text", _encode_str(html_text))
+    old = str(_decode(_child_text(ta_list[annotation_index], "text")) or "")
+    _set_child_text(ta_list[annotation_index], "text", _encode_str(_in_the_style_of(old, html_text)))
     _save(tree, pyf_path)
     loc = "canvas" if not group_path else str(group_path)
     return f"Annotation {loc}[{image_index}][{annotation_index}] updated."
@@ -524,6 +548,7 @@ def create_figure(
     spacing: int = 3,
     num_groups: int = 0,
     mode: str | None = None,
+    overwrite: bool = False,
 ) -> str:
     """Create a new empty .pyf figure file.
 
@@ -538,6 +563,7 @@ def create_figure(
     *orientation*: 'X' = side-by-side, 'Y' = stacked (only relevant for groups mode).
     *spacing*: pixels between children.
     *num_groups*: number of empty groups to create (1–20, groups mode only).
+    *overwrite*: replace an existing figure that has panels (refused otherwise).
     """
     if not str(pyf_path).lower().endswith(".pyf"):
         return f"ERROR: a figure file must end in .pyf (got {os.path.basename(str(pyf_path))!r})."
@@ -560,6 +586,17 @@ def create_figure(
         return (f"ERROR: orientation must be 'X' (a row: side by side) or 'Y' (a column: "
                 f"stacked), not {orientation!r}.")
     orientation = o
+    # an MCP client only: a recipe built again or a folder made into a figure replaces its own
+    if not overwrite and _called_by_client() and os.path.isfile(pyf_path):
+        try:
+            panels = sum(1 for _ in ET.parse(pyf_path).getroot().iter("Image2D"))
+        except (ET.ParseError, OSError):
+            panels = "unreadable"
+        if panels:
+            from .workflow import _free_path
+            return (f"ERROR: {pyf_path} already exists ({panels} panel(s)). Edit it (describe_figure), use "
+                    f"the free name {_free_path(pyf_path)!r}, or pass overwrite=true to replace it if the "
+                    f"user agrees. Nothing was changed.")
 
     root = ET.Element("list")
 
@@ -1207,12 +1244,12 @@ def remove_rois(
                         f"(it has {len(children)} annotations; see get_annotations). Nothing was removed.")
             chosen = {id(children[i]) for i in annotation_indexes}
         gone = set()
+
+        def wanted(c):
+            return ((annotation_indexes is None or id(c) in chosen)
+                    and (max_size is None or _roi_size(c) <= max_size))
         for c in children:
-            if c.tag not in tags:
-                continue
-            if annotation_indexes is not None and id(c) not in chosen:
-                continue
-            if max_size is not None and _roi_size(c) > max_size:
+            if c.tag not in tags or not wanted(c):
                 continue
             ident = _plain(_child_text(c, "link_id"))
             shown = (ident and ident in followed) or (c.tag in _ROI_KINDS["rect"] and any(
@@ -1230,7 +1267,7 @@ def remove_rois(
             if c.tag != "Line2D":
                 continue
             ends = {_plain(_child_text(c, k)).split(":")[0] for k in ("connect_start", "connect_end")}
-            if ends & gone or ("line" in kinds and ends - {""}):
+            if ends & gone or ("line" in kinds and ends - {""} and wanted(c)):
                 annots.remove(c)
                 removed["connector"] = removed.get("connector", 0) + 1
     total = sum(removed.values())
@@ -1249,14 +1286,14 @@ def _roi_size(el) -> float:
     import math
     if el.tag == "Line2D":
         return math.dist((_num(el, "x1"), _num(el, "y1")), (_num(el, "x2"), _num(el, "y2")))
-    raw = _plain(_child_text(el, "points"))
-    if raw:
+    if el.tag in _ROI_KINDS["polygon"]:
+        # stored flat (x0, y0, x1, y1...); unreadable: never "tiny" (it would be removed)
         try:
-            pts = ast.literal_eval(raw)
-            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            flat = [float(v) for v in ast.literal_eval(_child_text(el, "coords_as_list") or "")]
+            xs, ys = flat[::2], flat[1::2]
             return max(max(xs) - min(xs), max(ys) - min(ys))
-        except (ValueError, SyntaxError, TypeError, IndexError):
-            pass
+        except (ValueError, SyntaxError, TypeError):
+            return math.inf
     return max(_num(el, "width"), _num(el, "height"))
 
 
@@ -1636,13 +1673,19 @@ def set_size(
     *group_path*:
       - None (default) → resize ALL top-level groups to *width_px*.
       - [0] → resize only top-level group 0.
-      - [0, 1] → resize a specific sub-group.
+      - [0, 1] → error (a sub-group takes its size from its row).
       - [] → error (free-canvas has no groups; use layout_canvas() instead).
     """
     if width_px <= 0:
         return "ERROR: width_px must be a positive integer."
     if group_path is not None and not group_path:
         return "ERROR: group_path=[] means free-canvas (no groups). Use layout_canvas()."
+    if group_path is not None and len(group_path) > 1:
+        # the row lays its sub-groups out again: the size asked for never stayed
+        return (f"ERROR: the sub-group {list(group_path)} has no size of its own: its row shares its width "
+                f"so that all its panels have the same height. Resize the row (group_path=[{group_path[0]}]) "
+                f"or the figure, crop the panels (transform_image), or move them to another row "
+                f"(move_image). Nothing was changed.")
 
     # ── Use PyFigures' own pipeline so geometry is fully computed ──────────────
     try:
@@ -1681,17 +1724,10 @@ def set_size(
     if group_path is None:
         targets = top_groups
     else:
-        # Navigate to the specific group
-        # (objects list mirrors top-level structure, so group_path[0] selects the group)
+        # the objects list mirrors the top-level structure
         if group_path[0] >= len(top_groups):
             return f"ERROR: group_path[0]={group_path[0]} out of range ({len(top_groups)} top-level groups)."
-        grp = top_groups[group_path[0]]
-        for sub_idx in group_path[1:]:
-            sub_grps = [c for c in grp.content if isinstance(c, _Group)]
-            if sub_idx >= len(sub_grps):
-                return f"ERROR: sub-group index {sub_idx} out of range."
-            grp = sub_grps[sub_idx]
-        targets = [grp]
+        targets = [top_groups[group_path[0]]]
 
     # Apply set_to_width — this computes all x/y/w/h/scale values in place
     try:
@@ -1767,6 +1803,16 @@ def list_journal_presets() -> str:
     }, ensure_ascii=False, indent=2)
 
 
+def _row_size_mm(pyf_path: str, index: int) -> tuple[float, float] | None:
+    """(width, height) in mm of the top-level group *index*, or None."""
+    try:
+        objects, Group, _Image2D = _load_objects_lazy(pyf_path)
+        rect = [o for o in objects if isinstance(o, Group)][index].getRect(all=True)
+    except Exception:
+        return None
+    return rect.width() / 72.0 * 25.4, rect.height() / 72.0 * 25.4
+
+
 def _saved_journal_styles():
     from ..journal_styles import list_styles
     try:
@@ -1830,7 +1876,8 @@ def resize_figure(
 
     **group_path**
       Which group to resize.  ``null`` (default) → all top-level groups.
-      ``[0]`` → only group 0. ``[0,1]`` → a sub-group.
+      ``[0]`` → only group 0 (*scale* is then relative to its own width).
+      A sub-group (``[0,1]``) takes its size from its row: refused.
 
     **max_height_mm** / **fit_height**
       When the resized figure is taller than the journal's maximum height
@@ -1893,9 +1940,10 @@ def resize_figure(
             and width_in is None and width_px is None:
         # chat 2026-11-23 (Qwen 9B): "double figure width" became 4, then 8 columns: a
         # relative size needs no width read first
-        size = _figure_size_mm(pyf_path)
+        size = _figure_size_mm(pyf_path) if not group_path else _row_size_mm(pyf_path, group_path[0])
         if not size:
-            return "ERROR: the figure has no laid-out rows to scale. Nothing was changed."
+            return ("ERROR: the figure has no laid-out rows to scale. Nothing was changed." if not group_path
+                    else f"ERROR: the figure has no laid-out row {list(group_path)}. Nothing was changed.")
         width_mm = round(size[0] * float(scale), 2)
     if journal is not None:
         try:
@@ -2091,16 +2139,10 @@ def layout_canvas(
             except (TypeError, ValueError):
                 raw = (float(width_px), float(width_px))
         raw_w, raw_h = raw
-        crops = {}
-        for side in ("left", "right", "top", "bottom"):
-            try:
-                crops[side] = float(_child_text(img_el, "crop_" + side) or 0)
-            except (TypeError, ValueError):
-                crops[side] = 0.0
-        visible_w = raw_w - crops["left"] - crops["right"]
-        visible_h = raw_h - crops["top"] - crops["bottom"]
-        if visible_w <= 0 or visible_h <= 0:
+        visible = _visible_size(img_el, raw)          # rotated, then cropped
+        if visible is None:
             return f"ERROR: the crop of panel {updated} removes the whole image."
+        visible_w, visible_h = visible
 
         scale = visible_w / width_px
         scaled_h = visible_h / scale
@@ -2151,7 +2193,7 @@ def recompute_layout(pyf_path: str) -> str:
     """
     err = _auto_recompute(pyf_path)
     if err:
-        return f"Layout recompute warning: {err}"
+        return f"ERROR: the layout was not recomputed ({err})."
     return f"Layout recomputed for all groups in {pyf_path}."
 
 
@@ -2178,6 +2220,14 @@ def set_image_filename(
     imgs = [c for c in container if c.tag == "Image2D"]
     if not 0 <= image_index < len(imgs):
         return f"ERROR: image_index {image_index} out of range ({len(imgs)} images)."
+    script = str(_decode(_child_text(imgs[image_index], "custom_loading_script")) or "")
+    from ..flip import legacy_state
+    if script.strip() not in ("", "None") and legacy_state(script) is None and "self.filename" not in script:
+        # a merge, a data plot...: the script reads its own files, the picture stayed the same
+        return ("ERROR: this panel is drawn by a script, which does not use the panel's file name. For a "
+                "channel merge, remove it and call add_channel_merge with the new files; for a data plot, "
+                "edit_data_plot(csv_path=...); else change the file in its script (get_script, set_script). "
+                "Nothing was changed.")
     _set_child_text(imgs[image_index], "filename", _encode_str(new_filename))
     _save(tree, pyf_path)
     loc = "canvas" if not group_path else f"group {group_path}"
@@ -2535,11 +2585,12 @@ def set_image_property(
             "set_size() / layout_canvas() — do not set it directly."
         )
     if property_name == "custom_loading_script":
-        return "Use set_script() to change the custom loading script."
+        return "ERROR: use set_script() to change the custom loading script. Nothing was changed."
     if property_name == "filename":
-        return "Use set_image_filename() to change the filename."
+        return "ERROR: use set_image_filename() to change the filename. Nothing was changed."
     if property_name == "annotations":
-        return "Use add_annotation() / remove_annotation() / set_annotation_text() for annotations."
+        return ("ERROR: use add_annotation() / remove_annotation() / set_annotation_text() for "
+                "annotations. Nothing was changed.")
 
     tree, root = _load(pyf_path)
     container, err = _get_container(root, group_path)

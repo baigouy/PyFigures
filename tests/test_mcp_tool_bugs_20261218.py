@@ -144,6 +144,7 @@ def test_source_data_never_reports_a_stale_figure(fig, tmp_path, monkeypatch):
     out_dir = tmp_path / "pkg"
     out_dir.mkdir()
     (out_dir / "figure.png").write_bytes(b"old render")
+    (out_dir / "MANIFEST.txt").write_text("Source data for: fig.pyf", encoding="utf-8")   # an earlier bundle
     monkeypatch.setattr(E, "export_figure", lambda *a, **k: "ERROR: the render failed")
     res = json.loads(E.export_source_data(fig, str(out_dir)))
     assert res["figure"] is None and not (out_dir / "figure.png").exists()

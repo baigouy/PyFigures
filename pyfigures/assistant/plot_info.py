@@ -37,7 +37,7 @@ _LAYOUT_KEYS = ('aspect', 'width', 'height', 'font_scale', 'order', 'ylim', 'log
                 'hlines', 'control', 'point_style', 'normalize', 'pairs', 'stats_text', 'layers', 'y2', 'invert_y', 'invert_x', 'ybreak', 'y_step', 'y_format',
                 'log_base', 'error_side', 'percent', 'bins', 'cmap', 'log_x')
 SCRIPT_CHARS = 2500           # the code shown for a script panel (the rest: get_script)
-_STATS_CACHE: dict = {}        # (csv, mtime, size, kind, only_significant, stats_mode) -> record
+_STATS_CACHE: dict = {}        # (csv, mtime, size, settings that change the test) -> record
 
 
 def panel_script(panel) -> str:
@@ -158,54 +158,50 @@ def plot_statistics(spec: dict) -> dict | None:
         st = os.stat(_table_file(csv))
     except (OSError, TypeError):
         return {'error': f'table not found: {csv}'}
-    cols = spec.get('columns') or None
-    ckw = _sel(spec)
-    key = (csv, st.st_mtime_ns, st.st_size, spec['kind'], spec['only_significant'], spec['stats_mode'],
-           tuple(cols or ()), spec.get('where'), spec.get('skip_rows'), spec.get('facet'), spec.get('facet_row'), spec.get('control'))
+    # the plot's own settings: what it leaves out or renames is not tested or named here
+    settings = {**_sel(spec), 'only_significant': spec['only_significant'], 'stats_mode': spec['stats_mode'],
+                **{k: spec[k] for k in ('control', 'order', 'rename') if spec.get(k)}}
+    key = (csv, st.st_mtime_ns, st.st_size, spec['kind'], spec.get('facet'), spec.get('facet_row'), repr(settings))
     if key in _STATS_CACHE:
         return _STATS_CACHE[key]
     try:
         from staplot import api
-        mode = {'auto': None, 'parametric': True, 'nonparametric': False}.get(spec['stats_mode'])
-        if spec.get('facet') and hasattr(api, 'facet_stats'):
-            recs = api.facet_stats(csv, spec['kind'], spec['facet'], spec.get('facet_row'),
-                                   only_significant=spec['only_significant'], stats_mode=spec['stats_mode'], **ckw,
-                                   **({'control': spec['control']} if spec.get('control') else {}))
+        if spec.get('facet'):
+            recs = api.facet_stats(csv, spec['kind'], spec['facet'], spec.get('facet_row'), **settings)
             out = {'facets': {k: {f: r.get(f) for f in ('test', 'omnibus', 'effects', 'split_comparisons', 'r',
                                                        'p', 'error') if f in r}
                               | {'comparisons': [{c: x.get(c) for c in ('a', 'b', 'p', 'p_text', 'stars')}
                                                  for x in r.get('comparisons') or []]}
                               for k, r in recs.items()}}
-        elif spec['kind'] == 'paired' and hasattr(api, 'paired_test'):
-            rec = api.paired_test(api.table_from_csv(csv, **ckw), only_significant=spec['only_significant'],
-                                  parametric=mode)
+        elif spec['kind'] == 'paired':
+            rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {k: rec.get(k) for k in ('test', 'omnibus', 'normality', 'n_subjects', 'error')}
             out['comparisons'] = [{k: c.get(k) for k in ('a', 'b', 'p', 'p_text', 'stars')}
                                   for c in rec.get('comparisons') or []]
         elif spec['kind'] in ('bar', 'box', 'violin'):
-            table = api.table_from_csv(csv, **ckw)
-            rec = api.auto_test(table, only_significant=spec['only_significant'], parametric=mode,
-                                **({'control': spec['control']} if spec.get('control') else {}))
+            rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {'test': rec.get('test'), 'omnibus': rec.get('omnibus'), 'correction': rec.get('correction'),
                    'normality': rec.get('normality'),
+                   # n = what was compared: the subjects (animals) when the plot has them
+                   'n': {g: d['n'] for g, d in (rec.get('groups') or {}).items()},
                    'comparisons': [{k: c.get(k) for k in ('a', 'b', 'p', 'p_text', 'stars')}
                                    for c in rec.get('comparisons') or []],
                    # the pairs drawn as brackets (all tested pairs, or only the significant ones)
                    'bracketed_pairs': [[p[0], p[1]] for p in rec.get('sig_pairs') or []]}
-            if rec.get('warnings'):
-                out['warnings'] = rec['warnings']
+            for k in ('warnings', 'unit', 'n_values'):
+                if rec.get(k):
+                    out[k] = rec[k]
         elif spec['kind'] == 'scatter':
-            rec = api.correlation_test(api.table_from_csv(csv, **ckw))
+            rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {k: rec.get(k) for k in ('test', 'r', 'r2', 'p', 'n', 'x', 'y')}
         elif spec['kind'] in ('grouped', 'split_violin', 'line'):
-            gt = api.grouped_table_from_csv(csv, **ckw)
-            rec = api.two_way_test(gt)
+            rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {'test': rec.get('test'), 'effects': rec.get('effects')}
-            if spec['kind'] == 'split_violin' and hasattr(api, 'split_pair_tests'):
-                out['split_comparisons'] = api.split_pair_tests(*api.split_parts(gt))
-            elif hasattr(api, 'within_x_tests'):
+            if spec['kind'] == 'split_violin':
+                out['split_comparisons'] = rec['split_comparisons']
+            else:
                 out['within_x'] = [{k: r.get(k) for k in ('x', 'test', 'omnibus', 'sig_pairs')}
-                                   for r in api.within_x_tests(gt)]
+                                   for r in rec['within_x']]
         else:
             out = None
     except Exception as e:                      # soft dependency, odd CSVs: say so, never fail the description
@@ -222,7 +218,8 @@ def _groups(spec: dict) -> dict | None:
         from staplot import api
         if spec.get('grouped_table') or spec['kind'] == 'scatter' or spec.get('facet'):
             return None
-        groups = api.table_from_csv(spec['csv'], **_sel(spec)).group_arrays()
+        groups = api.drawn_table(api.table_from_csv(spec['csv'], **_sel(spec)), spec['kind'],
+                                 rename=spec.get('rename'), order=spec.get('order')).group_arrays()
         if isinstance(groups, dict):
             return {str(k): int(sum(1 for v in vals if v == v)) for k, vals in groups.items()}
     except Exception:
@@ -243,12 +240,12 @@ def data_cleaning(spec: dict) -> str | None:
     cols = spec.get('columns') or None
     sel = _sel(spec)
     key = ('cleaning', csv, st.st_mtime_ns, st.st_size, tuple(cols or ()), spec.get('where'),
-           spec.get('skip_rows'))
+           spec.get('skip_rows'), spec.get('kind'))
     if key not in _STATS_CACHE:
         try:
             from staplot import api
             report = getattr(api, 'csv_cleaning_report', None)
-            _STATS_CACHE[key] = report(csv, **sel)['summary'] if report else None
+            _STATS_CACHE[key] = report(csv, **sel, kind=spec.get('kind'))['summary'] if report else None
         except Exception:
             _STATS_CACHE[key] = None
     return _STATS_CACHE[key]

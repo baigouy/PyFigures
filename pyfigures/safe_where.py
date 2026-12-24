@@ -19,7 +19,10 @@ MAX_LENGTH = 1000
 _CMP = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn)
 _BIN = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.FloorDiv, ast.BitAnd, ast.BitOr)
 _UNARY = (ast.Not, ast.USub, ast.UAdd, ast.Invert)
-_BACKTICKED = re.compile(r"`[^`]*`")
+# a name between backticks, or a whole string: whichever starts first
+_QUOTED = re.compile(r"`([^`\n]*)`|'[^'\n]*'|\"[^\"\n]*\"")
+# what runs something, in a filter that does not parse: x(, x[ or x.y
+_CALLS = re.compile(r"(?:(?!\b(?:and|or|not|in)\b)\b[^\W\d]\w*|[\])}])\s*[(\[]|[^\W\d]\w*\s*\.|[\])}]\s*\.")
 
 
 class UnsafeWhere(ValueError):
@@ -27,9 +30,23 @@ class UnsafeWhere(ValueError):
 
 
 def _without_backticks(expr: str) -> str:
-    """`column name` (pandas' quoting of names with spaces) -> a plain placeholder name."""
+    """`column name` (pandas' quoting of names with spaces) -> a plain placeholder name.
+    A backtick inside a string is refused: what stands between two of them was taken for
+    a name and never checked, while pandas ran it."""
+    if "`" not in expr:
+        return expr
+    if "\\" in expr or "\n" in expr.strip() or "'''" in expr or '"""' in expr:
+        raise UnsafeWhere("a backtick with a backslash, a line break or a triple quote is not allowed "
+                          "in a row filter")
     count = iter(range(10 ** 6))
-    return _BACKTICKED.sub(lambda m: f"__col{next(count)}__", expr)
+
+    def name(m):
+        if m.group(1) is not None:
+            return f"__col{next(count)}__"
+        if "`" in m.group(0):
+            raise UnsafeWhere("a backtick inside a text is not allowed in a row filter")
+        return m.group(0)
+    return _QUOTED.sub(name, expr)
 
 
 def _check_tokens(expr: str):
@@ -85,9 +102,9 @@ def check_where(expr) -> str | None:
         return "a row filter is text, e.g. 'day == 14'"
     if len(expr) > MAX_LENGTH:
         return f"a row filter is at most {MAX_LENGTH} characters"
-    text = _without_backticks(expr)
-    placeholders = set(re.findall(r"__col\d+__", text))
     try:
+        text = _without_backticks(expr)
+        placeholders = set(re.findall(r"__col\d+__", text))
         _check_tokens(text)
         tree = ast.parse(text.strip(), mode="eval")
         _check_node(tree, placeholders)
@@ -101,11 +118,26 @@ def check_where(expr) -> str | None:
 
 def unsafe_reason(expr) -> str | None:
     """Why *expr* is refused as code, or None. A filter that is only mistyped ('day ==')
-    is left to pandas, whose message (with the table's columns) says more."""
+    is left to pandas, whose message (with the table's columns) says more, unless it
+    holds a call or an attribute: pandas may read, and run, what Python does not parse."""
     why = check_where(expr)
     if why and why.startswith("the row filter is not valid"):
-        return None
+        plain = _QUOTED.sub(lambda m: "0", expr)
+        return why if "\\" in expr or "\n" in expr.strip() or _CALLS.search(plain) else None
     return why
+
+
+def unsafe_wheres(settings) -> list[str]:
+    """Why each 'where' of *settings* is refused, nested ones included (the right-hand
+    axis of a plot, y2, has its own); [] when all are plain filters."""
+    if isinstance(settings, dict):
+        found = [check_where(v) for k, v in settings.items() if k == "where"]
+        children = settings.values()
+    elif isinstance(settings, (list, tuple)):
+        found, children = [], settings
+    else:
+        return []
+    return [w for w in found if w] + [w for c in children for w in unsafe_wheres(c)]
 
 
 def ensure_where(expr):

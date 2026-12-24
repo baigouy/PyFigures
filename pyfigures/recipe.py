@@ -742,6 +742,15 @@ def _check_extras(opts, where, base):
                                   "true/false, a list or null")
 
 
+def _glob_files(base_dir, pattern):
+    """The files matching *pattern*, sorted; brackets in the recipe's own folder name
+    ("exp [1]") are not part of the pattern."""
+    p = os.path.expanduser(str(pattern))
+    if not os.path.isabs(p):
+        p = os.path.join(_glob.escape(base_dir), p)
+    return sorted(m for m in _glob.glob(os.path.normpath(p)) if os.path.isfile(m))
+
+
 def _resolve(base_dir, p):
     from pyfigures.path_resolution import is_remote
     if is_remote(p):
@@ -1089,13 +1098,25 @@ _CODE_TOOLS = ("add_scripted_image", "set_script", "add_image_plot")
 
 
 def recipe_code(recipe: dict, recipe_path: str) -> list[str]:
-    """What the recipe would run as Python: its script panels and the code steps of
-    its procedure, one line each (where, and the first line of the code)."""
+    """What the recipe would run as Python: its script panels, its template's and the code
+    steps of its procedure, one line each (where, and the first line of the code)."""
     found = []
     for path, key, value in _walk_recipe(recipe):
         if key == "script" and isinstance(value, str) and value.strip():
             first = next((ln.strip() for ln in value.splitlines() if ln.strip()), "")
             found.append(f"script panel {path.replace('recipe.', '', 1)}: {first[:100]}")
+    template = recipe.get("template")
+    if isinstance(template, str) and template:
+        # exporting the figure draws them; those PyFigures wrote itself need no yes
+        from pyfigures.script_trust import untrusted
+        try:
+            with open(_resolve(os.path.dirname(os.path.abspath(recipe_path)), template), encoding="utf-8") as f:
+                scripts = untrusted(f.read())
+        except (OSError, UnicodeDecodeError):
+            scripts = []                     # a missing template is reported by the build
+        for s in scripts:
+            first = next((ln.strip() for ln in s.splitlines() if ln.strip()), "")
+            found.append(f"script panel of the template: {first[:100]}")
     proc = recipe.get("procedure")
     if isinstance(proc, str) and proc:
         proc_path = _resolve(os.path.dirname(os.path.abspath(recipe_path)), proc)
@@ -1123,30 +1144,39 @@ def _trust_store() -> str:
             or os.path.join(os.path.expanduser("~"), ".pyfigures", "trusted_recipes.json"))
 
 
-def recipe_fingerprint(recipe: dict) -> str:
-    """The recipe's content (not its file): an edited recipe is a new one."""
+def recipe_fingerprint(recipe: dict, recipe_path: str = "") -> str:
+    """The recipe's content (not its file): an edited recipe is a new one, and so is one
+    whose procedure or template (files beside *recipe_path* that hold code too) changed."""
     import hashlib
     text = json.dumps(recipe, sort_keys=True, ensure_ascii=False, default=str)
+    for key in ("procedure", "template"):
+        if recipe_path and isinstance(recipe.get(key), str) and recipe[key]:
+            try:
+                with open(_resolve(os.path.dirname(os.path.abspath(recipe_path)), recipe[key]), "rb") as f:
+                    text += f"\n{key} {hashlib.sha256(f.read()).hexdigest()}"
+            except OSError:
+                text += f"\n{key} missing"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def is_trusted(recipe: dict) -> bool:
+def is_trusted(recipe: dict, recipe_path: str = "") -> bool:
     try:
         with open(_trust_store(), encoding="utf-8") as f:
-            return recipe_fingerprint(recipe) in set(json.load(f))
+            return recipe_fingerprint(recipe, recipe_path) in set(json.load(f))
     except (OSError, ValueError, TypeError):
         return False
 
 
-def trust_recipe(recipe: dict):
-    """Remember that the person allowed this recipe's code ("Always for this recipe")."""
+def trust_recipe(recipe: dict, recipe_path: str = ""):
+    """Remember that the person allowed this recipe's code ("Always for this recipe").
+    *recipe_path*: its file, needed when it has a procedure or a template."""
     from pyfigures.atomic_io import write_atomic
     try:
         with open(_trust_store(), encoding="utf-8") as f:
             known = list(json.load(f))
     except (OSError, ValueError, TypeError):
         known = []
-    fp = recipe_fingerprint(recipe)
+    fp = recipe_fingerprint(recipe, recipe_path)
     if fp not in known:
         known.append(fp)
     write_atomic(_trust_store(), json.dumps(known[-500:]), make_dirs=True)
@@ -1159,7 +1189,7 @@ def _require_consent(recipe: dict, recipe_path: str, allow_scripts: bool):
     'allow_scripts: true' says it needs scripts; it no longer grants it: a recipe
     someone sends must not decide for you (review 2026-12-17)."""
     code = recipe_code(recipe, recipe_path)
-    if not code or allow_scripts or is_trusted(recipe):
+    if not code or allow_scripts or is_trusted(recipe, recipe_path):
         return
     raise RecipeNeedsConsent(
         "this recipe runs Python code on this computer: " + "; ".join(code[:6])
@@ -1231,7 +1261,7 @@ def _plan(recipe: dict, recipe_path: str) -> dict:
         if not isinstance(f, str):
             raise RecipeError(f"fill {k + 1}: must be an image file or a glob")
         if any(ch in f for ch in "*?["):
-            matches = sorted(m for m in _glob.glob(_resolve(base, f)) if os.path.isfile(m))
+            matches = _glob_files(base, f)
             if not matches:
                 raise RecipeError(f"fill {k + 1}: glob {f!r} matched no files")
             fill.extend(matches)
@@ -1342,8 +1372,7 @@ def _plan(recipe: dict, recipe_path: str) -> dict:
                     "image, a stack) plus their merge, use {split: file.tif, names: [...], "
                     "merge: true} — a split already adds its merge panel")
             if kind == "glob":
-                matches = sorted(_glob.glob(_resolve(base, panel["glob"])))
-                matches = [m for m in matches if os.path.isfile(m)]
+                matches = _glob_files(base, panel["glob"])
                 if not matches:
                     raise RecipeError(f"{where}: glob {panel['glob']!r} matched no files")
                 for m in matches:
@@ -2180,6 +2209,11 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
         warnings += _check(M.create_figure(out, spacing=plan["spacing"]), "create_figure")
     image_tasks = []          # (row, group_path, image_index, path, opts, step)
 
+    def panels_in(group_path):
+        from pyfigures.mcp_tools.core import _get_container, _load
+        container, _err = _get_container(_load(out)[1], group_path)
+        return len([c for c in container if c.tag == "Image2D"])
+
     # pass 1: every panel, in order
     for r, (row_opts, row) in enumerate(plan["rows"]):
         from pyfigures.mcp_tools.core import _orientation
@@ -2201,8 +2235,8 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
             if kind == "plot":
                 kw = {k: opts[k] for k in _PLOT_KEYS if k in opts}
                 warnings += _check(M.add_data_plot(out, gp, path, **kw), step)
-                n_plots += 1
-                i += 1
+                before, i = i, panels_in(gp) - 1       # facet_panels adds one panel per facet
+                n_plots += i - before
                 continue
             if kind == "table":
                 kw = {k: opts[k] for k in _TABLE_KEYS if k in opts}

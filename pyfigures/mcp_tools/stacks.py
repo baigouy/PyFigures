@@ -26,9 +26,11 @@ from .core import (
     _color_to_int,
     _decode,
     _encode_str,
+    _file_pixel_size,
     _first_filename,
     _get_container,
     _label_plain_text,
+    _length_unit_factor,
     _load,
     _navigate_group,
     _new_group_elem,
@@ -36,6 +38,7 @@ from .core import (
     _new_roi_line,
     _new_tatext2d,
     _next_group_id,
+    _pixel_size,
     _save,
     _set_child_text,
     _top_groups,
@@ -114,6 +117,26 @@ def _stack(path, series=None):
         return None, str(e)
 
 
+def _stack_pixel_size(info) -> float | None:
+    """µm per pixel the stack file records, None when it records none."""
+    vx = info.get("vx")
+    if not vx:
+        return None
+    if info["path"].lower().endswith((".tif", ".tiff")):
+        own = _file_pixel_size(info["path"])
+        if own is not None or vx == 1.0:       # 1.0: what a TIFF without calibration reads as
+            return own
+    factor = _length_unit_factor(info.get("space_unit"))
+    return float(vx) * factor if factor else None
+
+
+def _set_pixel_size(img, px) -> None:
+    """Store *px* (µm per pixel) on a new panel; nothing when it is unknown, so that a
+    scale bar on it says it is not calibrated."""
+    if px:
+        _set_child_text(img, "px_to_unit_conversion_factor", repr(float(px)))
+
+
 def _insert_group(root, grp, parent_group_path):
     """Insert *grp* as a new top-level group (after the last one) or inside the
     group at *parent_group_path*; returns (path, error)."""
@@ -153,8 +176,7 @@ def _stack_panel(info, values, projection=None, channels=None, luts=None,
         _set_child_text(img, "LUTs", repr(list(luts)))
     if series is not None:
         _set_child_text(img, "serie_to_open", str(int(series)))
-    if info.get("vx"):
-        _set_child_text(img, "px_to_unit_conversion_factor", repr(float(info["vx"])))
+    _set_pixel_size(img, _stack_pixel_size(info))
     if comment:
         _set_child_text(img, "user_comments", _encode_str(comment))
     return img
@@ -654,17 +676,20 @@ def split_colour_updates(merge_comment, luts, siblings) -> list:
         s = _SPLIT_RE.match(str(comment or "").strip('"'))
         if not s or s.group(2) != m.group(2) or s.group(3) != m.group(3) or s.group(4) == "merge":
             continue
-        i = int(s.group(1)) - 1
-        if i >= len(luts) or luts[i] is None:
-            continue
-        colour = lut_colour.get(str(luts[i]).upper())
-        if colour is None:
-            continue
         if isinstance(own, str):
             try:
                 own = ast.literal_eval(own)
             except (ValueError, SyntaxError):
                 own = None
+        i = int(s.group(1)) - 1
+        shown = [j for j, x in enumerate(own or []) if x is not None]
+        if len(own or []) > 1 and len(shown) == 1:
+            i = shown[0]          # its own channel: an empty one left out shifts the numbers
+        if i >= len(luts) or luts[i] is None:
+            continue
+        colour = lut_colour.get(str(luts[i]).upper())
+        if colour is None:
+            continue
         active = [x for x in (own or []) if x is not None]
         if active and str(active[0]).upper() != "GRAY":
             out.append((k, [luts[i] if x is not None else None for x in own], {},
@@ -878,8 +903,8 @@ def add_kymograph(
     _set_child_text(img, "user_comments", _encode_str(
         f"kymograph of {os.path.basename(fn)} along ({x1:g},{y1:g})-({x2:g},{y2:g}), "
         f"width {line_width} px, {fh} row(s)/frame"))
-    if info.get("vx"):
-        _set_child_text(img, "px_to_unit_conversion_factor", repr(float(info["vx"])))
+    # the source panel's calibration (set by the user or its file's), else the stack's
+    _set_pixel_size(img, _pixel_size(src)[0] or _stack_pixel_size(info))
     # known output size, so the layout is right before the first render
     _set_child_text(img, "width", repr(float(int(round(length)) + 1)))
     _set_child_text(img, "height", repr(float(T * fh)))
@@ -1065,8 +1090,7 @@ def add_orthogonal_views(
         f"orthogonal views of {os.path.basename(fn)} at x={x}, y={y}"
         + (f", z={z}" if z is not None else " (XY = max projection)")
         + f", Z scaled ×{z_scale:.3g}"))
-    if info.get("vx"):
-        _set_child_text(img, "px_to_unit_conversion_factor", repr(float(info["vx"])))
+    _set_pixel_size(img, _pixel_size(src)[0] or _stack_pixel_size(info))
     RW, RH = W + gap + Zp, H + gap + Zp
     _set_child_text(img, "width", repr(float(RW)))
     _set_child_text(img, "height", repr(float(RH)))

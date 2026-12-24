@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from html import unescape
 from pathlib import Path
 from textwrap import indent
 from mcp.server.fastmcp import FastMCP, Image
@@ -29,6 +30,8 @@ from .core import (
     _find_scale_bar,
     _journal_max_height,
     _journal_text_rules,
+    _raw_size_from_file,
+    _rotated_size,
     _stored_target,
     _load,
     _load_objects_lazy,
@@ -117,7 +120,8 @@ def _cut_off_labels(pyf_path: str) -> list[str]:
 def _panel_resolutions(pyf_path: str, target_mm: float) -> list[dict]:
     """Return one dict per raster panel describing its effective print resolution
     if the figure were printed *target_mm* wide. Vector (svg) and text panels are
-    skipped. Fields: label, filename, raw_w, raw_h, display_w, physical_mm, dpi."""
+    skipped. Fields: label, filename, raw_w, raw_h (source px), shown_w, shown_h (the part
+    shown), display_w, physical_mm, dpi."""
     objects, Group, Image2D = _load_objects_lazy(pyf_path)
 
     def _imgs_in(group):
@@ -132,18 +136,17 @@ def _panel_resolutions(pyf_path: str, target_mm: float) -> list[dict]:
     _is_real_raster = _is_raster_panel
 
     def _one(img, denom_w, letter):
-        try:
-            raw_w, raw_h = img.get_raw_size()
-        except Exception:
-            raw_w, raw_h = None, None
+        raw, shown = _source_and_shown_px(img)
+        raw_w, raw_h = raw or (None, None)
+        shown_w, shown_h = shown or (None, None)
         disp = img.width(all=True)
         frac = (disp / denom_w) if denom_w else 0.0
         phys_mm = frac * target_mm
-        dpi = (raw_w / (phys_mm / 25.4)) if (raw_w and phys_mm > 0) else None
+        dpi = (shown_w / (phys_mm / 25.4)) if (shown_w and phys_mm > 0) else None
         return {
             "label": letter,
             "filename": os.path.basename(str(img.filename)) if img.filename else "(in-memory)",
-            "raw_w": raw_w, "raw_h": raw_h,
+            "raw_w": raw_w, "raw_h": raw_h, "shown_w": shown_w, "shown_h": shown_h,
             "display_w": round(disp, 1),
             "physical_mm": round(phys_mm, 2),
             "dpi": round(dpi) if dpi else None,
@@ -216,7 +219,7 @@ def check_resolution(
     """Report the effective print resolution of every raster panel *if the figure
     were printed at the target physical width*, and flag panels below *min_dpi*.
 
-    A panel's effective DPI = (its source pixels) / (its printed width in inches).
+    A panel's effective DPI = (its source pixels shown, crop removed) / (its printed width in inches).
     Panels scaled up to fill space lose resolution; this catches the ones that
     would look soft or pixelated at the journal's column width. Vector (SVG) and
     text-label panels are ignored (resolution-independent).
@@ -252,7 +255,10 @@ def check_resolution(
             flag, note = "ok", f"{p['dpi']} DPI"
         lines.append(
             f"  [{flag}] {p['label']} ({p['filename']}): "
-            f"{p['raw_w']}x{p['raw_h']} px -> {p['physical_mm']}mm wide -> {note}"
+            f"{p['raw_w']}x{p['raw_h']} px"
+            + (f" ({p['shown_w']}x{p['shown_h']} px shown)"
+               if p["shown_w"] and (p["shown_w"], p["shown_h"]) != (p["raw_w"], p["raw_h"]) else "")
+            + f" -> {p['physical_mm']}mm wide -> {note}"
         )
     lines.append("")
     lines.append(
@@ -268,46 +274,46 @@ def check_resolution(
 def _raw_width_from_file(filename) -> int | None:
     """Read an image's source-pixel width from its file header without decoding
     the pixels. Returns None for non-file / unreadable / multi-series formats."""
-    if not filename or not isinstance(filename, str):
-        return None
-    if filename.split("#", 1)[0].rstrip("/\\").lower().endswith(".zarr"):
-        try:                       # OME-Zarr (local or URL): the level that is read
-            from batoolset.ome_zarr import level_size
-            return level_size(filename)[1]
-        except Exception:
-            return None
-    from batoolset.omero_web import is_omero_url
-    if is_omero_url(filename):
-        try:                       # OMERO image: its size from OMERO.web
-            from batoolset.omero_web import size_of
-            return size_of(filename)[0]
-        except Exception:
-            return None
-    if not os.path.isfile(filename):
-        return None
-    low = filename.lower()
-    if low.endswith((".tif", ".tiff")):
+    size = _raw_size_from_file(filename)
+    return int(size[0]) if size else None
+
+
+def _source_and_shown_px(img) -> tuple:
+    """((width, height) of the source, (width, height) of what the panel shows of it:
+    rotated, crop removed) in image pixels, each None when unknown. A cropped panel is
+    magnified more than its whole image: its print resolution and scale follow the part
+    shown."""
+    # the file header first: get_raw_size() can be a 512 px placeholder in lazy mode
+    raw = _raw_size_from_file(img.filename if isinstance(img.filename, str) else None)
+    if raw is None:
         try:
-            import tifffile as _tf
-            with _tf.TiffFile(filename) as t:
-                shp = t.pages[0].shape          # (H, W) or (H, W, C)
-                if len(shp) >= 2:
-                    return int(shp[1])
+            raw = img.get_raw_size()
         except Exception:
-            pass
+            raw = None
+    if not raw or not raw[0] or not raw[1]:
+        return None, None
+
+    def _num(name):
+        try:
+            return max(0.0, float(getattr(img, name, 0) or 0))
+        except (TypeError, ValueError):
+            return 0.0
     try:
-        from PIL import Image as _PI
-        with _PI.open(filename) as im:
-            return int(im.size[0])              # (W, H)
-    except Exception:
-        return None
+        theta = float(getattr(img, "theta", 0) or 0)
+    except (TypeError, ValueError):
+        theta = 0.0
+    w, h = _rotated_size(raw[0], raw[1], theta)
+    w = round(w - _num("crop_left") - _num("crop_right"))
+    h = round(h - _num("crop_top") - _num("crop_bottom"))
+    return tuple(raw), ((w, h) if w > 0 and h > 0 else None)
 
 
 def _scale_consistency_panels(pyf_path: str) -> list[dict]:
     """One dict per raster panel describing its *displayed* physical scale — the
     physical length one on-figure pixel represents. Two panels are visually
     comparable (a 10 µm feature looks the same size in both) only when this
-    matches. Fields: label, filename, px_to_unit (µm per source px), raw_w,
+    matches. Fields: label, filename, px_to_unit (µm per source px), shown_w (source px
+    shown, crop removed),
     display_w, displayed_scale (µm per figure px, or None if px_to_unit unset)."""
     objects, Group, Image2D = _load_objects_lazy(pyf_path)
 
@@ -323,27 +329,21 @@ def _scale_consistency_panels(pyf_path: str) -> list[dict]:
     _is_real_raster = _is_raster_panel
 
     def _one(img, letter):
-        # True source-pixel width from the file header (cheap, and correct even in
-        # lazy mode where get_raw_size() returns a 512 placeholder).
-        raw_w = _raw_width_from_file(img.filename)
-        if raw_w is None:
-            try:
-                raw_w, _ = img.get_raw_size()
-            except Exception:
-                raw_w = None
+        _raw, shown = _source_and_shown_px(img)
+        shown_w = shown[0] if shown else None
         disp = img.width(all=True)
         try:
             px_to_unit = float(getattr(img, "px_to_unit_conversion_factor", 0) or 0)
         except (TypeError, ValueError):
             px_to_unit = 0.0
         scale = None
-        if px_to_unit > 0 and raw_w and disp:
-            scale = px_to_unit * raw_w / disp     # µm per on-figure pixel
+        if px_to_unit > 0 and shown_w and disp:
+            scale = px_to_unit * shown_w / disp     # µm per on-figure pixel
         return {
             "label": letter,
             "filename": os.path.basename(str(img.filename)) if img.filename else "(in-memory)",
             "px_to_unit": px_to_unit or None,
-            "raw_w": raw_w,
+            "shown_w": shown_w,
             "display_w": round(disp, 1) if disp else None,
             "displayed_scale": scale,
         }
@@ -370,8 +370,8 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
 
     For every raster panel with a pixel size set
     (``px_to_unit_conversion_factor``) this computes the displayed scale =
-    ``px_to_unit x source_pixels / on-figure_width`` (physical units per on-figure
-    pixel), takes the median as the reference, and flags any panel deviating by
+    ``px_to_unit x source_pixels_shown / on-figure_width`` (crop removed; physical units
+    per on-figure pixel), takes the median as the reference, and flags any panel deviating by
     more than *tolerance* (fractional, default 0.05 = 5 %). For each flagged panel
     it reports the on-figure width it *would* need to match the reference.
 
@@ -430,8 +430,8 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
             "deviation_pct": round(dev * 100, 1),
             "consistent": consistent,
         }
-        if not consistent and p["raw_w"]:
-            entry["recommended_display_w"] = round(p["px_to_unit"] * p["raw_w"] / ref, 1)
+        if not consistent and p["shown_w"]:
+            entry["recommended_display_w"] = round(p["px_to_unit"] * p["shown_w"] / ref, 1)
         reports.append(entry)
 
     result["panels"] = reports
@@ -494,6 +494,22 @@ def _html_text_style(html: str) -> dict | None:
     return style
 
 
+def _html_text_sizes(html: str) -> set:
+    """Every font size (pt) in which a rich text shows some text; None for a part without one."""
+    sizes, stack = set(), [None]
+    for tag, text in re.findall(r"(<[^>]+>)|([^<]+)", re.sub(r"<head>.*?</head>", "", html, flags=re.S)):
+        if text:
+            if unescape(text).strip():
+                sizes.add(stack[-1])
+        elif tag.startswith("</"):
+            if len(stack) > 1:
+                stack.pop()
+        elif not tag.endswith("/>") and not re.match(r"<(br|img|hr|meta|!)", tag, re.I):
+            m = re.search(r"font-size:\s*([\d.]+)pt", tag)
+            stack.append(float(m[1]) if m else stack[-1])
+    return sizes
+
+
 def _figure_texts(root) -> list[dict]:
     """Every text a reader sees: panel letters, scale-bar labels and the other texts,
     with their style and where they are."""
@@ -526,6 +542,7 @@ def _figure_texts(root) -> list[dict]:
         where = f"panel {letter_of[holder]}" if holder in letter_of else "figure"
         fill = (el.findtext("fill_color") or "").strip().strip('"')
         style["box"] = None if fill in ("", "None") else fill
+        own_size = False
         if el.tag == "ScaleBar":
             role = "scale-bar labels"
         elif (el.findtext("is_letter") or "") == "True":
@@ -540,10 +557,24 @@ def _figure_texts(root) -> list[dict]:
                               ("italic", "italic"), ("underline", "underline"), ("background", "box")):
                 if key in effective:
                     style[ours] = effective[key]
+            own_size = bool(effective.get("font_size"))
         else:
             role = "other texts"
-        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"<head>.*?</head>", "", html, flags=re.S))).strip()
-        out.append(dict(role=role, where=where, text=text[:30], **style))
+        text = unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<head>.*?</head>", "", html, flags=re.S)))
+        text = re.sub(r"\s+", " ", text).strip()
+        # every size the text is drawn in ("7 pt ab, 20 pt HUGE" read as 7 pt)
+        sizes = [style["size"]] if own_size else sorted(_html_text_sizes(html), key=lambda s: s or 0)
+        out.append(dict(role=role, where=where, text=text[:30], sizes=sizes or [None], **style))
+    # one letter per row: drawn in the figure font, not stored as texts
+    from .annotations import row_letters_of
+    font_el = root.find("SerializableQFont")
+    for i, (letter, _row) in enumerate(row_letters_of(root)):
+        font = {k: _child_text(font_el, k) if font_el is not None else None
+                for k in ("family", "size", "style", "italic", "background")}
+        size = float(font["size"] or 12)
+        out.append(dict(role="panel letters", where=f"row {i + 1}", text=letter, sizes=[size], size=size,
+                        font=font["family"] or "Arial", italic=font["italic"] is True, underline=False,
+                        bold=str(font["style"]).isdigit() and int(font["style"]) >= 600, box=font["background"]))
     return out
 
 
@@ -643,11 +674,21 @@ def _bump_font_size_in_html(html: str, min_pt: float) -> tuple[str, int]:
 
 
 def _is_letter_text(t: dict) -> bool:
-    return t["role"] == "panel letters" or (t["role"] == "other texts" and len(t["text"]) == 1
-                                            and t["text"].isalpha())
+    """The texts marked as panel letters, the ones the tools restyle (a one-letter label
+    such as "β" was judged as one but never changed)."""
+    return t["role"] == "panel letters"
 
 
 _UNSIZED_PT = 9.0        # a text saved without a size is drawn at the computer's default, 9 pt
+
+
+def _sizes_of(t: dict) -> list[float]:
+    return sorted({s or _UNSIZED_PT for s in t["sizes"]})
+
+
+def _cased(text: str, case: str) -> str:
+    """*text* in 'upper' or 'lower' case; a character with no one-character form ("ß") is kept."""
+    return "".join(new if len(new := getattr(c, case)()) == 1 else c for c in text)
 
 
 def _page_plots(root):
@@ -663,7 +704,7 @@ def _journal_text_results(root, rules: dict) -> list[tuple[str, bool, str]]:
     out = []
     texts = _figure_texts(root)
     letters = [t for t in texts if _is_letter_text(t)]
-    sizes = [(t.get("size") or _UNSIZED_PT, f"{t['where']} {t['text']!r}") for t in texts if not _is_letter_text(t)]
+    sizes = [(s, f"{t['where']} {t['text']!r}") for t in texts if not _is_letter_text(t) for s in _sizes_of(t)]
     for img in _page_plots(root):
         value = _child_text(img, "publication_font_size")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -683,13 +724,13 @@ def _journal_text_results(root, rules: dict) -> list[tuple[str, bool, str]]:
     if letters and asked:
         wrong = []
         size = asked.get("size")
-        if size and any((t.get("size") or _UNSIZED_PT) != size for t in letters):
-            have = sorted({f"{t.get('size') or _UNSIZED_PT:g}" for t in letters})
-            wrong.append(f"{size:g}pt (they are {', '.join(have)}pt)")
+        have = sorted({s for t in letters for s in _sizes_of(t)})
+        if size and have != [size]:
+            wrong.append(f"{size:g}pt (they are {', '.join(f'{s:g}' for s in have)}pt)")
         if asked.get("bold") and not all(t.get("bold") for t in letters):
             wrong.append("bold")
         case = asked.get("case")
-        if case and any(t["text"] != getattr(t["text"], case)() for t in letters):
+        if case and any(t["text"] != _cased(t["text"], case) for t in letters):
             wrong.append("capitals" if case == "upper" else "lower case")
         out.append(("panel letters", not wrong, "the journal asks for " + ", ".join(wrong) if wrong
                     else "as the journal asks"))
@@ -721,15 +762,22 @@ def _set_letter_case(root, case: str) -> int:
             continue
         html = _decode(el.text)
         head = re.match(r".*</head>|", html, flags=re.S).end()
-        new = html[:head] + re.sub(r"(<[^>]*>|&\w+;)|([A-Za-z]+)",
-                                   lambda m: m.group(1) or getattr(m.group(2), case)(), html[head:])
+
+
+        def recase(m):
+            tag, entity, text = m.groups()
+            if entity:                       # "&eacute;" is a letter, "&amp;" is not
+                char = unescape(entity)
+                return _cased(char, case) if char.isalpha() else entity
+            return tag or _cased(text, case)
+        new = html[:head] + re.sub(r"(<[^>]*>)|(&#?\w+;)|([^<&]+)", recase, html[head:])
         if new != html:
             el.text = _encode_str(new)
             n += 1
     gui = root.find("SerializableGUIparameters")
-    first = _decode(gui.findtext("first_letter") or "") if gui is not None else None
-    if first and first != "None":
-        _set_child_text(gui, "first_letter", _encode_str(getattr(first, case)()))
+    if gui is not None:                      # none stored: the lettering starts at "A"
+        first = str(_decode(gui.findtext("first_letter") or "") or "A")
+        _set_child_text(gui, "first_letter", _encode_str(_cased(first, case)))
     for el in root.iter("live_letter_policy"):
         try:
             policy = json.loads(_decode(el.text or "") or "{}")
@@ -738,8 +786,39 @@ def _set_letter_case(root, case: str) -> int:
         if isinstance(policy, dict):
             for d in (policy, policy.get("base") or {}):
                 if isinstance(d.get("text"), str):
-                    d["text"] = getattr(d["text"], case)()
+                    d["text"] = _cased(d["text"], case)
             el.text = _encode_str(json.dumps(policy))
+    return n
+
+
+def _raise_small_letters(root, low: float) -> int:
+    """Panel letters under *low* pt brought to it, for a journal that gives the letters no
+    size of their own, with the figure font they follow. How many places changed."""
+    n = 0
+    for ta in root.iter("TAText2D"):
+        el = ta.find("text")
+        if (ta.findtext("is_letter") or "") == "True" and el is not None and el.text:
+            new, bumped = _bump_font_size_in_html(_decode(el.text), low)
+            if bumped:
+                el.text = _encode_str(new)
+                n += 1
+    for el in root.iter("live_letter_policy"):
+        try:
+            policy = json.loads(_decode(el.text or "") or "{}")
+        except ValueError:
+            continue
+        small = [d for d in (policy, policy.get("base") or {}) if d.get("font_size") and d["font_size"] < low] \
+            if isinstance(policy, dict) else []
+        for d in small:
+            d["font_size"] = low
+        if small:
+            el.text = _encode_str(json.dumps(policy))
+            n += 1
+    font_el = root.find("SerializableQFont")
+    size = _child_text(font_el, "size") if font_el is not None else None
+    if isinstance(size, (int, float)) and size < low:
+        _set_child_text(font_el, "size", str(math.ceil(low)))
+        n += 1
     return n
 
 
@@ -767,6 +846,8 @@ def _fit_text_to_journal(pyf_path: str, rules: dict, font_family: str | None) ->
                 unsized.append((el, field, html))
                 continue
             new = re.sub(r"font-size:\s*([\d.]+)pt", lambda m: f"font-size:{fitted(float(m.group(1))):g}pt", html)
+            if None in _html_text_sizes(html) and fitted(_UNSIZED_PT) != _UNSIZED_PT and "<body" not in html:
+                new = f'<span style="font-size:{fitted(_UNSIZED_PT):g}pt;">{new}</span>'   # the part with no size
             if new != html:
                 _set_child_text(el, field, _encode_str(new))
                 changed += 1
@@ -777,6 +858,7 @@ def _fit_text_to_journal(pyf_path: str, rules: dict, font_family: str | None) ->
             for (el, field, _), html in zip(unsized, new):
                 _set_child_text(el, field, _encode_str(html))
             changed += len(unsized)
+        letters = _raise_small_letters(root, low) if low and not (rules.get("letters") or {}).get("size") else 0
         plots = 0
         for img in _page_plots(root):
             v = _child_text(img, "publication_font_size")
@@ -790,10 +872,11 @@ def _fit_text_to_journal(pyf_path: str, rules: dict, font_family: str | None) ->
                         s["pt"] = fitted(s["pt"])
                 _set_child_text(img, "publication_text_parts", _encode_str(json.dumps(parts, ensure_ascii=False)))
                 plots += 1
-        if changed or plots:
+        if changed or plots or letters:
             _save(tree, pyf_path)
         limits = f"{low:g} to {high:g}pt" if high else f"at least {low:g}pt"
-        done.append(f"text sizes {limits}: {changed} text(s) and {plots} plot(s) changed")
+        done.append(f"text sizes {limits}: {changed} text(s) and {plots} plot(s) changed"
+                    + (f", panel letters raised to {low:g}pt" if letters else ""))
     if font_family is not None:
         tree, root = _load(pyf_path)
         own = [img for img in _page_plots(root)       # the others follow the labels
@@ -802,10 +885,15 @@ def _fit_text_to_journal(pyf_path: str, rules: dict, font_family: str | None) ->
             _set_child_text(img, "publication_font", _encode_str(font_family))
         if own:
             _save(tree, pyf_path)
-        done.append(f"font {font_family} (" + restyle_texts(pyf_path, target="all", font_family=font_family).split(":")[0].lower() + ")")
+        res = restyle_texts(pyf_path, target="all", font_family=font_family)
+        if res.startswith("ERROR"):
+            return res
+        done.append(f"font {font_family} (" + res.split(":")[0].lower() + ")")
     asked = rules.get("letters") or {}
     if asked.get("size") or asked.get("bold"):
-        restyle_texts(pyf_path, target="letters", font_size=asked.get("size"), bold=asked.get("bold"))
+        res = restyle_texts(pyf_path, target="letters", font_size=asked.get("size"), bold=asked.get("bold"))
+        if res.startswith("ERROR"):
+            return res
     if asked.get("case"):
         tree, root = _load(pyf_path)
         _set_letter_case(root, asked["case"])
@@ -852,8 +940,9 @@ def enforce_min_font_size(
     except ValueError:
         cur_val = None
     if cur_val is None or cur_val < min_pt:
-        _set_child_text(font_el, "size", str(int(min_pt)))
-        changed.append(f"figure font size {cur_val or '?'} -> {int(min_pt)}pt")
+        whole = math.ceil(min_pt)              # the figure font has whole sizes: never under the minimum
+        _set_child_text(font_el, "size", str(whole))
+        changed.append(f"figure font size {cur_val or '?'} -> {whole}pt")
     if font_family is not None:
         _set_child_text(font_el, "family", _encode_str(font_family))
         changed.append(f"figure font family -> {font_family!r}")
@@ -870,7 +959,7 @@ def enforce_min_font_size(
             text_el.text = _encode_str(new)
             ann_bumped += n
     if ann_bumped:
-        changed.append(f"{ann_bumped} annotation font-size(s) raised to {int(min_pt)}pt")
+        changed.append(f"{ann_bumped} annotation font-size(s) raised to {min_pt:g}pt")
 
     # 3. per-image publication_font_size (scripted / plot panels)
     pub_bumped = 0
@@ -883,10 +972,10 @@ def enforce_min_font_size(
         except (ValueError, TypeError):
             v = None
         if v is not None and v < min_pt:
-            pf.text = str(int(min_pt))
+            pf.text = f"{min_pt:g}"
             pub_bumped += 1
     if pub_bumped:
-        changed.append(f"{pub_bumped} scripted-panel publication_font_size(s) -> {int(min_pt)}pt")
+        changed.append(f"{pub_bumped} scripted-panel publication_font_size(s) -> {min_pt:g}pt")
 
     if not changed:
         return f"All fonts already ≥ {min_pt}pt — nothing changed."
@@ -1043,7 +1132,7 @@ def check_journal_compliance(
         cur_px = max(cur_sizes)
         ok_w = abs(cur_px - target_px) <= max(2, target_px * 0.01)
         detail = f"figure {cur_px / 72.0 * 25.4:.1f}mm vs target {target_mm:.1f}mm ({wsrc})"
-        if not ok_w and cur_px < target_px and height_mm is not None \
+        if not ok_w and cur_px < target_px and height_mm is not None and max_h is not None \
                 and height_mm >= max_h[0] * 0.98 and height_mm <= max_h[0] * 1.01:
             ok_w = True              # narrowed on purpose: at the maximum height
             detail += f"; narrower so that its height fits the maximum {max_h[0]:g}mm"
@@ -1293,8 +1382,18 @@ def apply_journal_guidelines(
     text_rules = _journal_text_rules(journal)
     if font_family is not None:
         set_figure_properties(pyf_path, font_family=font_family)
+    text_failed = ""
     if text_rules:
-        steps.append(_fit_text_to_journal(pyf_path, text_rules, font_family))
+        res = _fit_text_to_journal(pyf_path, text_rules, font_family)
+        if res.startswith("ERROR"):
+            text_failed = res[len("ERROR:"):].strip()
+            res = "TEXT NOT FITTED to the journal: " + text_failed
+        steps.append(res)
+    elif min_font_pt == 7.0:                 # an imported journal's own minimum, as the check uses
+        from ..journal_styles import min_value, user_style_for
+        style = user_style_for(journal)
+        own = min_value(style, "font_size") if style is not None else None
+        min_font_pt = float(own[0]) if own else min_font_pt
     if not text_rules or min_font_pt != 7.0:           # a minimum the caller asked for
         steps.append(enforce_min_font_size(pyf_path, min_pt=min_font_pt, font_family=font_family))
 
@@ -1344,7 +1443,7 @@ def apply_journal_guidelines(
         require_panel_labels=add_panel_labels,
         require_sans_serif=font_family is not None,
     )
-    return (f"Applied journal guidelines [{wsrc}]:\n  - "
+    return (f"{'PARTLY applied' if text_failed else 'Applied'} journal guidelines [{wsrc}]:\n  - "
             + "\n  - ".join(steps) + "\n\n" + report)
 
 
@@ -1354,20 +1453,16 @@ def min_dpi_default(export_dpi: int) -> int:
 
 
 def _increment_label_letter(letter: str) -> str:
-    """a→b, z→aa, az→ba (spreadsheet-style), for sequential panel labels."""
-    try:
-        from batoolset.strings.tools import find_letter_before_h  # noqa: F401
-    except Exception:
-        pass
+    """a→b, z→aa, az→ba, Z→AA (spreadsheet-style), for sequential panel labels."""
     if not letter:
         return "a"
     chars = list(letter)
     i = len(chars) - 1
     while i >= 0:
-        if chars[i] == "z":
-            chars[i] = "a"
+        if chars[i] in "zZ":
+            chars[i] = "a" if chars[i] == "z" else "A"
             i -= 1
         else:
             chars[i] = chr(ord(chars[i]) + 1)
             return "".join(chars)
-    return "a" + "".join(chars)
+    return chars[0] + "".join(chars)
