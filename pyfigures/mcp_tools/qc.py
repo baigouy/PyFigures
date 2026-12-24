@@ -28,6 +28,7 @@ from .core import (
     _figure_height_mm,
     _find_scale_bar,
     _journal_max_height,
+    _journal_text_rules,
     _stored_target,
     _load,
     _load_objects_lazy,
@@ -641,6 +642,181 @@ def _bump_font_size_in_html(html: str, min_pt: float) -> tuple[str, int]:
     return re.sub(r"font-size:\s*([\d.]+)pt", _repl, html), n
 
 
+def _is_letter_text(t: dict) -> bool:
+    return t["role"] == "panel letters" or (t["role"] == "other texts" and len(t["text"]) == 1
+                                            and t["text"].isalpha())
+
+
+_UNSIZED_PT = 9.0        # a text saved without a size is drawn at the computer's default, 9 pt
+
+
+def _page_plots(root):
+    """The plots drawn with their text at a size on the page; an image has the same
+    fields, unused."""
+    return [img for img in root.iter("Image2D") if img.findtext("publication_font_on_page") == "True"]
+
+
+def _journal_text_results(root, rules: dict) -> list[tuple[str, bool, str]]:
+    """The compliance lines for what the journal asks of the text (_JOURNAL_TEXT)."""
+    from .core import _font_report
+    from .content import text_parts_of
+    out = []
+    texts = _figure_texts(root)
+    letters = [t for t in texts if _is_letter_text(t)]
+    sizes = [(t.get("size") or _UNSIZED_PT, f"{t['where']} {t['text']!r}") for t in texts if not _is_letter_text(t)]
+    for img in _page_plots(root):
+        value = _child_text(img, "publication_font_size")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            sizes.append((float(value), "a plot"))
+        sizes += [(float(s["pt"]), f"a plot's {p}") for p, s in text_parts_of(img).items() if s.get("pt")]
+    low, high = rules.get("text") or (None, None)
+    if sizes and high:
+        over = sorted({f"{w} {s:g}pt" for s, w in sizes if s > high})
+        out.append(("largest text", not over,
+                    f"largest text {max(s for s, _ in sizes):g}pt vs max {high:g}pt (panel letters apart)"
+                    + (": " + "; ".join(over[:4]) if over else "")))
+    if sizes and low:
+        under = sorted({f"{w} {s:g}pt" for s, w in sizes if s < low})
+        if under:
+            out.append(("smallest text", False, f"under {low:g}pt: " + "; ".join(under[:4])))
+    asked = rules.get("letters") or {}
+    if letters and asked:
+        wrong = []
+        size = asked.get("size")
+        if size and any((t.get("size") or _UNSIZED_PT) != size for t in letters):
+            have = sorted({f"{t.get('size') or _UNSIZED_PT:g}" for t in letters})
+            wrong.append(f"{size:g}pt (they are {', '.join(have)}pt)")
+        if asked.get("bold") and not all(t.get("bold") for t in letters):
+            wrong.append("bold")
+        case = asked.get("case")
+        if case and any(t["text"] != getattr(t["text"], case)() for t in letters):
+            wrong.append("capitals" if case == "upper" else "lower case")
+        out.append(("panel letters", not wrong, "the journal asks for " + ", ".join(wrong) if wrong
+                    else "as the journal asks"))
+    fonts = rules.get("fonts")
+    # the font each text is drawn in, not the default its rich text starts from
+    requested = {t.get("font") for t in texts}
+    for img in _page_plots(root):
+        requested |= {_decode(img.findtext("publication_font") or "")}
+        requested |= {s.get("font") for s in text_parts_of(img).values()}
+    requested = sorted(f for f in requested if f and f not in ("None", "figure") and _drawn_family(f))
+    if fonts and requested:
+        rep = _font_report(requested)
+        drawn = rep.get("drawn_as", {}) if isinstance(rep, dict) else {}
+        others = sorted({drawn.get(f, f) for f in requested if drawn.get(f, f) not in fonts and f not in fonts})
+        names = ", ".join(fonts)
+        out.append(("journal font", not (others and rules.get("only")),
+                    f"text in {', '.join(others)}; the journal "
+                    + (f"accepts only {names}" if rules.get("only") else f"prefers {names}") if others
+                    else f"one of the journal's fonts ({names})"))
+    return out
+
+
+def _set_letter_case(root, case: str) -> int:
+    """Panel letters in 'upper' or 'lower' case, wherever the figure keeps them."""
+    n = 0
+    for ta in root.iter("TAText2D"):
+        el = ta.find("text")
+        if (ta.findtext("is_letter") or "") != "True" or el is None or not el.text:
+            continue
+        html = _decode(el.text)
+        head = re.match(r".*</head>|", html, flags=re.S).end()
+        new = html[:head] + re.sub(r"(<[^>]*>|&\w+;)|([A-Za-z]+)",
+                                   lambda m: m.group(1) or getattr(m.group(2), case)(), html[head:])
+        if new != html:
+            el.text = _encode_str(new)
+            n += 1
+    gui = root.find("SerializableGUIparameters")
+    first = _decode(gui.findtext("first_letter") or "") if gui is not None else None
+    if first and first != "None":
+        _set_child_text(gui, "first_letter", _encode_str(getattr(first, case)()))
+    for el in root.iter("live_letter_policy"):
+        try:
+            policy = json.loads(_decode(el.text or "") or "{}")
+        except ValueError:
+            continue
+        if isinstance(policy, dict):
+            for d in (policy, policy.get("base") or {}):
+                if isinstance(d.get("text"), str):
+                    d["text"] = getattr(d["text"], case)()
+            el.text = _encode_str(json.dumps(policy))
+    return n
+
+
+def _fit_text_to_journal(pyf_path: str, rules: dict, font_family: str | None) -> str:
+    """Every text brought to what the journal asks: sizes into its range, letters in its
+    style. What its pages do not state is left as it is."""
+    from .annotations import restyle_texts
+    from .content import text_parts_of
+    from .core import _restyle_html_batch
+    done = []
+    low, high = rules.get("text") or (None, None)
+
+    def fitted(v):
+        return max(low or v, min(high or v, v))
+    if low or high:
+        tree, root = _load(pyf_path)
+        fields = [(ta, "text") for ta in root.iter("TAText2D") if (ta.findtext("is_letter") or "") != "True"]
+        fields += [(sb, "legend") for sb in root.iter("ScaleBar")]
+        unsized, changed = [], 0
+        for el, field in fields:
+            html = _decode(el.findtext(field) or "") or ""
+            if html in ("", "None") or not re.sub(r"<[^>]+>", "", html).strip():
+                continue
+            if not re.search(r"font-size:\s*[\d.]+pt", html):
+                unsized.append((el, field, html))
+                continue
+            new = re.sub(r"font-size:\s*([\d.]+)pt", lambda m: f"font-size:{fitted(float(m.group(1))):g}pt", html)
+            if new != html:
+                _set_child_text(el, field, _encode_str(new))
+                changed += 1
+        if unsized:
+            new = _restyle_html_batch([h for *_, h in unsized], font_size=fitted(_UNSIZED_PT))
+            if isinstance(new, str):
+                return "ERROR: " + new
+            for (el, field, _), html in zip(unsized, new):
+                _set_child_text(el, field, _encode_str(html))
+            changed += len(unsized)
+        plots = 0
+        for img in _page_plots(root):
+            v = _child_text(img, "publication_font_size")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and fitted(v) != v:
+                _set_child_text(img, "publication_font_size", f"{fitted(v):g}")
+                plots += 1
+            parts = text_parts_of(img)
+            if any(s.get("pt") and fitted(s["pt"]) != s["pt"] for s in parts.values()):
+                for s in parts.values():
+                    if s.get("pt"):
+                        s["pt"] = fitted(s["pt"])
+                _set_child_text(img, "publication_text_parts", _encode_str(json.dumps(parts, ensure_ascii=False)))
+                plots += 1
+        if changed or plots:
+            _save(tree, pyf_path)
+        limits = f"{low:g} to {high:g}pt" if high else f"at least {low:g}pt"
+        done.append(f"text sizes {limits}: {changed} text(s) and {plots} plot(s) changed")
+    if font_family is not None:
+        tree, root = _load(pyf_path)
+        own = [img for img in _page_plots(root)       # the others follow the labels
+               if _decode(img.findtext("publication_font") or "") not in ("figure", font_family)]
+        for img in own:
+            _set_child_text(img, "publication_font", _encode_str(font_family))
+        if own:
+            _save(tree, pyf_path)
+        done.append(f"font {font_family} (" + restyle_texts(pyf_path, target="all", font_family=font_family).split(":")[0].lower() + ")")
+    asked = rules.get("letters") or {}
+    if asked.get("size") or asked.get("bold"):
+        restyle_texts(pyf_path, target="letters", font_size=asked.get("size"), bold=asked.get("bold"))
+    if asked.get("case"):
+        tree, root = _load(pyf_path)
+        _set_letter_case(root, asked["case"])
+        _save(tree, pyf_path)
+    if asked:
+        done.append("panel letters: " + ", ".join(filter(None, [
+            f"{asked['size']:g}pt" if asked.get("size") else "", "bold" if asked.get("bold") else "",
+            {"upper": "capitals", "lower": "lower case"}.get(asked.get("case"), "")])))
+    return "text as the journal asks: " + "; ".join(done)
+
+
 @mcp.tool()
 def enforce_min_font_size(
     pyf_path: str,
@@ -813,6 +989,12 @@ def check_journal_compliance(
     from ..journal_styles import user_style_for
     style = user_style_for(journal)
     style_notes = []
+    # a built-in journal's own text rules (sizes, letters, fonts)
+    named = journal if journal is not None or width_mm or width_cm or width_in \
+        else (_stored_target(pyf_path) or {}).get("journal")
+    text_rules = _journal_text_rules(named) if style is None else {}
+    if min_font_pt == 7.0 and text_rules.get("text"):
+        min_font_pt = float(text_rules["text"][0])
     if style is not None:
         from ..journal_styles import min_value
         fmin = min_value(style, "font_size")
@@ -948,6 +1130,12 @@ def check_journal_compliance(
         results.append(("sans-serif font", is_sans,
                         "font family " + ", ".join(parts) if requested else "no font family set"))
 
+    if text_rules:
+        try:
+            results += _journal_text_results(root, text_rules)
+        except Exception as e:
+            results.append(("journal text rules", False, f"could not analyse: {e}"))
+
     # ── consistent texts (letters alike, the other texts in one font) ─────────
     try:
         tc = json.loads(check_text_consistency(pyf_path))
@@ -1062,11 +1250,12 @@ def apply_journal_guidelines(
          a figure then taller than the journal's maximum height is narrowed
          (*fit_height* True/'shrink'), put in the widest column it fits in
          ('column') or left too tall (False) — see resize_figure.
-      2. set the figure font family (default Arial) and raise every font to
-         *min_font_pt* (enforce_min_font_size).
-      3. if *add_panel_labels*: add a bold lowercase letter (a, b, c, …) to the top-
-         left of the first image of each top-level group, starting at
-         *panel_label_start*.
+      2. a built-in journal: every text size put in its range, the panel letters in
+         its size, weight and case, the font *font_family* (default Arial). Otherwise the
+         figure font, and every font raised to *min_font_pt*.
+      3. if *add_panel_labels*: add a letter (a, b, c, …) to the top-left of the first
+         image of each top-level group, starting at *panel_label_start*; bold only
+         when the journal asks for it.
       4. if *scale_bar_units*: add/update a scale bar on every image
          (*scale_bar_px_to_unit* = µm-per-pixel, if the images lack that metadata).
 
@@ -1101,9 +1290,13 @@ def apply_journal_guidelines(
         column = stored["column"]            # fit_height='column' moved it to another column
 
     # 2. font family + min size
+    text_rules = _journal_text_rules(journal)
     if font_family is not None:
         set_figure_properties(pyf_path, font_family=font_family)
-    steps.append(enforce_min_font_size(pyf_path, min_pt=min_font_pt, font_family=font_family))
+    if text_rules:
+        steps.append(_fit_text_to_journal(pyf_path, text_rules, font_family))
+    if not text_rules or min_font_pt != 7.0:           # a minimum the caller asked for
+        steps.append(enforce_min_font_size(pyf_path, min_pt=min_font_pt, font_family=font_family))
 
     # 3. panel labels
     if add_panel_labels:
@@ -1121,16 +1314,21 @@ def apply_journal_guidelines(
         elif n_have:
             steps.append(f"panel labels: the figure already has {n_have} panel letter(s) — none added")
         else:
-            letter = panel_label_start
+            asked = text_rules.get("letters") or {}
+            letter = getattr(panel_label_start, asked["case"])() if asked.get("case") else panel_label_start
+            look = "".join([f"font-family:'{font_family}';" if font_family else "",
+                            f"font-size:{asked['size']:g}pt;" if asked.get("size") else "",
+                            "font-weight:700;" if asked.get("bold") else ""])
             added = 0
             for gi, grp in enumerate(groups):
                 if _is_label_row_group(grp):        # a row of column titles is no panel
                     continue
-                res = add_corner_labels(pyf_path, [gi], 0, top_left=[f"<b>{letter}</b>"])
+                res = add_corner_labels(pyf_path, [gi], 0, top_left=[f'<span style="{look}">{letter}</span>'])
                 if not res.startswith("ERROR"):
                     added += 1
                     letter = _increment_label_letter(letter)
-            steps.append(f"panel labels: added {added} bold letter(s) starting '{panel_label_start}'")
+            steps.append(f"panel labels: added {added} letter(s)"
+                         + (", bold as the journal asks" if asked.get("bold") else ""))
 
     # 4. scale bars
     if scale_bar_units is not None:

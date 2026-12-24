@@ -41,8 +41,7 @@ _ax.set_xlim(0, 1)
 _ax.set_ylim(_n, 0)
 _edges = _np.concatenate([[0.0], _np.cumsum(_widths) / _widths.sum()])
 for _c, _h in enumerate(_header):
-    _ax.text((_edges[_c] + _edges[_c + 1]) / 2, 0.5, _h, ha='center', va='center', fontsize=8,
-             fontweight='bold')
+    _ax.text((_edges[_c] + _edges[_c + 1]) / 2, 0.5, _h, ha='center', va='center', fontsize=8)
 for _r, _row in enumerate(_rows):
     for _c, _v in enumerate(_row):
         _ax.text((_edges[_c] + _edges[_c + 1]) / 2, _r + 1.5, _v, ha='center', va='center', fontsize=8)

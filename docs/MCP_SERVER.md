@@ -661,7 +661,7 @@ together.
 | `check_text_consistency(pyf_path)` | Flag texts that do not look alike: panel letters (font, size, bold, italic, underline, background box), scale-bar labels, other texts (size aside), and more than one font among the texts other than letters (letters may have their own); names each odd one and the style most have. Also a criterion of `check_journal_compliance` |
 | `enforce_min_font_size(pyf_path, min_pt, ...)` | Bump every label up to a minimum point size |
 | `change_text_size(pyf_path, delta_pt)` | Every text of the figure (letters, labels, scale-bar texts, plot text) bigger or smaller by the same number of points |
-| `check_journal_compliance(pyf_path, journal, ...)` | Report width / DPI / font issues against a journal's rules |
+| `check_journal_compliance(pyf_path, journal, ...)` | Report width / DPI / font issues against a journal's rules, including its own text sizes, panel-letter style and accepted fonts (`list_journal_presets` shows them) |
 | `apply_journal_guidelines(pyf_path, journal, ...)` | Bundle: resize + min-font + resolution fixes for a journal in one call |
 | `list_journal_presets()` | List the built-in journal size presets |
 

@@ -16,6 +16,7 @@ def test_a_font_that_fails_at_the_plots_size_is_replaced(tmp_path, monkeypatch):
 
     monkeypatch.setattr(T, "_BEST_HELVETICA", [])
     monkeypatch.setattr(I, "_FONT_DRAWS", {})
+    monkeypatch.setattr(I, "label_text_style_source", None)     # a window left by an earlier test
     bad = T.best_helvetica_clone()
     assert bad != "DejaVu Sans"            # a clone other than the last resort is installed
     real = backend_agg.RendererAgg.get_text_width_height_descent

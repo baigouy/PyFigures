@@ -1177,9 +1177,13 @@ class MyWidget(QWidget):
         # SVG: vector panels are embedded from their own SVG source (text and
         # clip paths kept), see batoolset.drawings.svg_embed
         embedding = svg_embed.collecting() if filetype == 'svg' else contextlib.nullcontext()
+        live_text = Image2D._export_editable_text
         try:
             all_shapes = flatten_iterable(self.shapes_to_draw)
             fig_images = [s for s in all_shapes if hasattr(s, 'enter_export_mode')]
+            if filetype in ('svg', 'pdf'):
+                # a plot's text stays text, in its font, for Illustrator / Inkscape
+                Image2D._export_editable_text = live_text or 'same look'
             for img in fig_images:
                 img.enter_export_mode()
             with embedding as collector:
@@ -1190,6 +1194,11 @@ class MyWidget(QWidget):
                 painter = None
                 generator = None
                 _finish_svg(path, collector, size_pt=(float(bounds.width()), float(bounds.height())))
+            elif filetype == 'pdf':
+                painter = None
+                generator = None                 # closes the file
+                from pyfigures.gui.pdf_fonts import name_fonts
+                name_fonts(path)
             if picture is not None:
                 if not picture.save(path):
                     raise OSError(f'could not write {path}')
@@ -1229,6 +1238,7 @@ class MyWidget(QWidget):
                         traceback.print_exc()
                         raise OSError(f'could not write {path}: {e}') from e
         finally:
+            Image2D._export_editable_text = live_text
             for img in fig_images:
                 img.exit_export_mode()
             QApplication.restoreOverrideCursor()

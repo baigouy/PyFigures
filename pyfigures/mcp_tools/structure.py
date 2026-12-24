@@ -1733,7 +1733,7 @@ def list_journal_presets() -> str:
     plus the journal styles imported from pasted guidelines. For one journal
     (and what to do when it is missing) use journal_info.
     """
-    from .core import _JOURNAL_SOURCES, _COLUMN_ORDER
+    from .core import _JOURNAL_SOURCES, _COLUMN_ORDER, _journal_text_rules
     out = {}
     aliases_by_key: dict[str, list[str]] = {}
     for alias, key in _JOURNAL_ALIASES.items():
@@ -1745,6 +1745,7 @@ def list_journal_presets() -> str:
             **estimated_widths(key), **max_height(key),
             "aliases": sorted(aliases_by_key.get(key, [])),
             "source": _JOURNAL_SOURCES.get(key, {}),
+            "text": _journal_text_rules(key),
         }
     return json.dumps({
         "columns": list(_COLUMN_ORDER),

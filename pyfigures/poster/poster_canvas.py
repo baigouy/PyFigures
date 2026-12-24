@@ -718,6 +718,9 @@ class PosterCanvas(QWidget):
                     mm_to_px = _MmToPx(scale=px_per_mm, origin=QPointF(0.0, 0.0))
                     self._paint_content(painter, mm_to_px)
                 painter.end()
+            painter = writer = None              # closes the file
+            from pyfigures.gui.pdf_fonts import name_fonts
+            name_fonts(str(path))
         finally:
             self.current_page_index = saved_index
             self.update()
@@ -2073,6 +2076,9 @@ class PosterCanvas(QWidget):
                 painter.setRenderHint(QPainter.Antialiasing, True)
                 self._paint_content(painter, mm_to_px)
                 painter.end()
+            painter = writer = None              # closes the file
+            from pyfigures.gui.pdf_fonts import name_fonts
+            name_fonts(str(path))
         else:
             image = QImage(page_w_px, page_h_px, QImage.Format_ARGB32)
             image.fill(Qt.white)

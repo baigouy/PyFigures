@@ -250,5 +250,7 @@ def adopt_letter_deltas(before,after,window,operation=None):
             policy.update(automatic_text=False,text=_html_to_plain(text))
         for key in ('placement','font_family','font_size','color','background'):
             policy[key]=info[key]
+        for key in ('bold','italic','underline'):       # a journal's bold letters
+            if key in policy:policy[key]=info[key]
         setattr(panel,POLICY,json.dumps(policy));changed=True
     if changed:window.update_letters()

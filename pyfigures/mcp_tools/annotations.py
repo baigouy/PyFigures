@@ -1816,6 +1816,16 @@ def restyle_texts(
     for (el, field), html in zip(chosen, new):
         _set_child_text(el, field, _encode_str(html))
     if target in ("letters", "all"):
+        # a letter styled through the chat keeps its own settings, drawn over its text
+        own = {k: v for k, v in attrs.items() if k in ("font_family", "font_size", "bold", "italic", "color")}
+        for el in root.iter("live_letter_policy"):
+            try:
+                policy = json.loads(_decode(el.text or "") or "{}")
+            except ValueError:
+                continue
+            if isinstance(policy, dict) and policy:
+                policy.update(own)
+                el.text = _encode_str(json.dumps(policy))
         # the GUI re-applies the figure font to the letters: keep it in step
         font_el = root.find("SerializableQFont")
         if font_el is None:

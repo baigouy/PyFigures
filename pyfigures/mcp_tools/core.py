@@ -2678,6 +2678,40 @@ _JOURNAL_MAX_HEIGHT: dict[str, tuple[float, str]] = {
 }
 
 
+# What each journal asks of the text in a figure, from its own pages (read 2026-12-24); a
+# key that is absent is not stated there, and nothing is then imposed. "text": (smallest,
+# largest) points; "letters": the panel letters; "only": no other font is accepted.
+_NATURE_TEXT = {"text": (5, 7), "letters": {"size": 8, "bold": True, "case": "lower"},
+                "fonts": ("Arial", "Helvetica"),
+                "url": "https://research-figure-guide.nature.com/figures/preparing-figures-our-specifications/"}
+_JOURNAL_TEXT: dict[str, dict] = {
+    "nature": _NATURE_TEXT,
+    "nature methods": _NATURE_TEXT,
+    # letters "in the same type size as used elsewhere in the figure"
+    "nature communications": {**_NATURE_TEXT, "letters": {"size": 7, "bold": True, "case": "lower"},
+                              "url": "https://www.nature.com/ncomms/submit/how-to-submit"},
+    "science": {"text": (5, 9), "letters": {"size": 10, "bold": True, "case": "upper"},
+                "fonts": ("Arial", "Helvetica"),
+                "url": "https://www.science.org/cms/asset/62583409-a188-466e-8cc0-6fb5f083bbff/author_prep_guide_2025.pdf"},
+    "cell": {"text": (6, 8), "letters": {"case": "upper"}, "fonts": ("Arial",), "only": True,
+             "url": "https://www.cell.com/information-for-authors/figure-guidelines"},
+    "pnas": {"text": (6, 12), "fonts": ("Arial", "Helvetica", "Times", "Times New Roman"),
+             "url": "https://www.pnas.org/pb-assets/authors/digitalart-1675347574760.pdf"},
+    "plos": {"text": (8, 12), "fonts": ("Arial", "Times", "Times New Roman"), "only": True,
+             "url": "https://journals.plos.org/plosone/s/figures"},
+    "jcb": {"text": (8, None), "fonts": ("Arial", "Times New Roman", "Courier New"), "only": True,
+            "url": "https://rupress.org/jcb/pages/fig-vid-guidelines"},
+    "embo": {"letters": {"bold": True, "case": "upper"}, "fonts": ("Helvetica", "Arial"),
+             "url": "https://www.embopress.org/page/journal/14602075/authorguide"},
+}
+
+
+def _journal_text_rules(journal: str | None) -> dict:
+    """_JOURNAL_TEXT of a built-in journal (or an alias); {} for any other."""
+    j = str(journal or "").lower().strip()
+    return _JOURNAL_TEXT.get(_JOURNAL_ALIASES.get(j, j), {})
+
+
 def _journal_max_height(journal: str | None) -> tuple[float, str] | None:
     """(max height mm, what the page says) for a built-in journal or a saved
     style with a height rule; None when the journal gives no maximum height."""

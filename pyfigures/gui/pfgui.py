@@ -669,6 +669,9 @@ class _JournalDialog(QFrame):
         self.column_combo.setEnabled(info["status"] != "custom")
         style = user_style_for(name) if info["status"] == "saved_style" else None
         if style is None:
+            from pyfigures.mcp_tools.core import _journal_text_rules
+            limits = _journal_text_rules(name).get("text")
+            self.min_font_edit.setText(f"{limits[0]:g}" if limits else "7")
             src = (info.get("source") or {}).get("says", "")
             self.style_label.setText(f"<i>From the journal's page: {src}</i>" if src else "")
         else:
@@ -7751,7 +7754,10 @@ class EZFIG_GUI(QMainWindow):
             return
         kwargs = {k: v[k] for k in ('journal', 'column', 'width_mm',
                                     'add_panel_labels', 'fit_height') if k in v}
-        kwargs['min_font_pt'] = v.get('min_font_pt', 7.0)
+        from pyfigures.mcp_tools.core import _journal_text_rules
+        limits = _journal_text_rules(v.get('journal')).get('text')
+        if not limits or v.get('min_font_pt') != limits[0]:       # changed by the user
+            kwargs['min_font_pt'] = v.get('min_font_pt', 7.0)
         self._run_mcp_mutation(apply_journal_guidelines,
                                "Applied journal guidelines.", **kwargs)
 
