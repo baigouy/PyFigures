@@ -235,6 +235,13 @@ def spec(check, dialogs=(), start="base", sel="gray8", files=None, inv=True, bef
             "files": files or {}, "inv": inv, "before": before, "after": after}
 
 
+def _type_width(g):
+    """A width in the box, not applied yet: the button does it (else the box's timer would)."""
+    from qtpy.QtCore import QSignalBlocker
+    with QSignalBlocker(g.size_spinbox):
+        g.size_spinbox.setValue(300)
+
+
 def _make_dirty(g):
     H.panel(g).set_current_selection(H.by_name(g, "cells"))
     H.panel(g).duplicate()
@@ -661,7 +668,7 @@ ACTIONS = {
     "toolbar: Save": spec(chk_saved_back, before=_make_dirty, inv=False),
     "toolbar: Export as raster image": spec(wrote(".tif", raster=True), [("QInputDialog", number_input("150"))],
                             files={"save": "out:saved.tif"}, inv=False),
-    "toolbar: Update selection size": spec(chk_width_changed, sel=None, before=lambda g: g.size_spinbox.setValue(300)),
+    "toolbar: Update selection size": spec(chk_width_changed, sel=None, before=_type_width),
     "toolbar: Undo": spec(chk_undo, before=_make_dirty, inv=False),
     "toolbar: Redo": spec(chk_redo, before=_duplicate_then_undo, inv=False),
     "toolbar: Background > None (transparent)": spec(chk_background(None), before=lambda g: g._choose_page_background(0)),

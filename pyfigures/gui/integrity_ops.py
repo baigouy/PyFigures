@@ -189,6 +189,26 @@ def _hamming(a, b):
     return bin(a ^ b).count("1")
 
 
+def _detail(g, size=128):
+    """*g* on size x size pixels without its slow brightness changes (uneven
+    illumination, which all fields of one microscope share); None when nothing is left."""
+    from scipy.ndimage import gaussian_filter
+    small = _resize(np.ascontiguousarray(g), size, size)
+    fine = small - gaussian_filter(small, size / 32.0)
+    fine -= fine.mean()
+    norm = float(np.sqrt((fine ** 2).sum()))
+    return fine / norm if norm > 1e-3 else None
+
+
+def _same_detail(a, b, max_shift=4):
+    """Best correlation (0 to 1) of two _detail() planes, allowing a small shift."""
+    if a is None or b is None:
+        return 0.0
+    c = np.fft.irfft2(np.fft.rfft2(a) * np.conj(np.fft.rfft2(b)), s=a.shape)
+    near = np.r_[-max_shift:max_shift + 1]
+    return float(c[np.ix_(near, near)].max())
+
+
 # --------------------------------------------------------------------------- #
 # within-panel copy-move (block hashing)
 # --------------------------------------------------------------------------- #
@@ -304,6 +324,9 @@ def _clone_pairs(g, block=24, min_std=0.04, search_max=512, min_corr=0.99, max_c
 # --------------------------------------------------------------------------- #
 # main analysis
 # --------------------------------------------------------------------------- #
+MIN_DETAIL_CORR = 0.5       # _same_detail of a re-saved or re-scaled copy is higher, of two fields lower
+
+
 def analyze(pyf_path, max_dim=512, hamming_threshold=6, block=24, min_clones=3):
     panels = collect_panels(pyf_path)
     grays = {}
@@ -355,15 +378,15 @@ def analyze(pyf_path, max_dim=512, hamming_threshold=6, block=24, min_clones=3):
             if (i, j) in exact_pairs:
                 continue  # already reported as an exact reuse
             hi = hashes[i]["identity"]
-            best_sim = -1.0
-            best_tf = None
-            for tf in _VARIANTS:
-                d = _hamming(hi, hashes[j][tf])
-                sim = 1.0 - d / 64.0
-                if sim > best_sim:
-                    best_sim, best_tf = sim, tf
-                    best_d = d
-            if best_d <= hamming_threshold:
+            distance = {tf: _hamming(hi, hashes[j][tf]) for tf in _VARIANTS}
+            best_tf = min(_VARIANTS, key=distance.get)
+            best_d = distance[best_tf]
+            best_sim = 1.0 - best_d / 64.0
+            # blank and nearly blank panels all have the same hash (different negative
+            # controls were reported as copies): their details must match too
+            if best_d <= hamming_threshold and any(
+                    _same_detail(_detail(grays[i]), _detail(_variant(grays[j], tf))) >= MIN_DETAIL_CORR
+                    for tf in _VARIANTS if distance[tf] <= hamming_threshold):
                 cross.append({
                     "a": i, "b": j,
                     "a_label": panels[i]["label"], "b_label": panels[j]["label"],
@@ -406,6 +429,9 @@ def analyze(pyf_path, max_dim=512, hamming_threshold=6, block=24, min_clones=3):
                else "Potential issues: " + "; ".join(parts) +
                     ". Review flagged panels; a match may be legitimate "
                     "(e.g. an intentional inset or loading control).")
+    blank = [i for i in idxs if _detail(grays[i]) is None]
+    if blank:
+        summary += f" {len(blank)} panel(s) have too little structure to be compared with the others."
 
     return {
         "panels_analyzed": len(idxs),
@@ -413,6 +439,7 @@ def analyze(pyf_path, max_dim=512, hamming_threshold=6, block=24, min_clones=3):
         "exact_file_duplicates": exact,
         "cross_panel_duplicates": cross,
         "within_panel_clones": clones,
+        "blank_panels": blank,
         "load_errors": load_errors,
         "flag_count": flag_count,
         "settings": {"max_dim": max_dim, "hamming_threshold": hamming_threshold,

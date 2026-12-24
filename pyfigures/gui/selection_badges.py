@@ -20,6 +20,7 @@ Suggested by the user while the chat could not tell which images were stacks
 """
 from __future__ import annotations
 
+import math
 import os
 import time
 
@@ -101,9 +102,12 @@ def effective_dpi(panel):
     if img is None or not hasattr(img, "ndim"):
         return None
     try:
-        raw_w, _ = panel.get_raw_size()
+        raw_w, raw_h = panel.get_raw_size()
         left, _, right, _ = _crop(panel)
-        shown = float(raw_w) - left - right
+        # rotated, then cropped, as drawn: the width of a panel turned by 90 degrees is
+        # the height of its file
+        turn = math.radians(float(getattr(panel, "theta", 0) or 0))
+        shown = abs(raw_w * math.cos(turn)) + abs(raw_h * math.sin(turn)) - left - right
         width = float(panel.width(all=True))
     except Exception:
         return None

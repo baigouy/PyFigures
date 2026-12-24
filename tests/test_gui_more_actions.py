@@ -157,7 +157,8 @@ def test_integrity_report_finds_the_duplicate(gui, ui):
     gui.check_integrity_action()
     title, text = ui["reports"][-1]
     assert title == "Image integrity"
-    assert "a.tif" in text and ("identical" in text.lower() or "duplicate" in text.lower())
+    assert "a.tif" in text and "1 exact file reuse" in text
+    assert "cross-panel duplicate" not in text        # b.tif is another blank image, not a copy
 
 
 def test_adjustment_ledger_report(gui, ui):

@@ -3057,15 +3057,30 @@ class EZFIG_GUI(QMainWindow):
 
         # print('filenames_to_assign',filenames_to_assign)
 
-        template.filename = str(filenames_to_assign) if len(filenames_to_assign) > 1 else filenames_to_assign[
-            0]  # this will work both for single and multiple images
+        if any(isinstance(f, Image2D) for f in filenames_to_assign) and len(filenames_to_assign) > 1:
+            # a plot or script panel dropped with other files: one item per slot, from the
+            # one dropped on (together they cannot be one image)
+            slots = [s for s in self._panels_in_order(self.paint.EZFIG_panel.shapes_to_draw)
+                     if s is not template and s.is_template()]
+            for slot, item in zip([template] + slots, filenames_to_assign):
+                self.assign_to_template(slot, [item])
+            left_out = len(filenames_to_assign) - 1 - len(slots)
+            if left_out > 0:
+                self.statusBar().showMessage(
+                    f'{left_out} dropped item(s) not added: no empty template slot left.', 10000)
+            return
+
+        panel = filenames_to_assign[0] if isinstance(filenames_to_assign[0], Image2D) else None
+        if panel is None:
+            template.filename = str(filenames_to_assign) if len(filenames_to_assign) > 1 else filenames_to_assign[
+                0]  # this will work both for single and multiple images
         # print('template.filename', template.filename)
         # reloaded_image = clone_object(template)
 
         # I need replace template by reloaded image TODO --> then
         # maybe I could reinitialize the image with the parameters --> it would kind of be the same as calling init again except that some variables may persist but that would have the advantage of keeping the object in place and therefore simplifying everything --> worth trying
 
-        props = template.to_dict()
+        props = (template if panel is None else panel).to_dict()
 
         # print('props modified', props)
 
@@ -3106,6 +3121,16 @@ class EZFIG_GUI(QMainWindow):
         # self.paint.EZFIG_panel.focus_required.emit()
         self.paint.EZFIG_panel.update_text_rows.emit()
         self.paint.EZFIG_panel.undo_redo_save_required.emit()
+        if panel is not None:
+            self._record_dropped_plot_stats([panel])
+
+    def _panels_in_order(self, shapes):
+        """Every panel of *shapes*, inside rows and columns too, in reading order."""
+        for s in shapes:
+            if isinstance(s, Group):
+                yield from self._panels_in_order(s.content)
+            elif isinstance(s, Image2D):
+                yield s
 
     def _record_dropped_plot_stats(self, panels):
         """The statistics of data plots that came with a drop go into the figure's stats
@@ -3162,6 +3187,13 @@ class EZFIG_GUI(QMainWindow):
             # without PyMuPDF the page would be a 600-dpi picture
             self._offer_vector_pdf('add')
 
+        # New, or another figure opened meanwhile (_cancel_lazy_loading): the images were
+        # for the figure that is gone
+        gen = getattr(self, '_lazy_generation', 0)
+
+        def _figure_replaced():
+            return getattr(self, '_lazy_generation', 0) != gen
+
         n_total = len(str_paths)
         loaded_imgs = {}  # path -> Img or None; written by worker, read on main thread
         n_done = [0]
@@ -3173,8 +3205,8 @@ class EZFIG_GUI(QMainWindow):
         QApplication.setOverrideCursor(Qt.WaitCursor)
 
         def _on_img_ready(path):
-            if not _qt_alive(self):
-                return  # the window was destroyed while images were loading
+            if not _qt_alive(self) or _figure_replaced():
+                return  # the window or the figure went away while images were loading
             n_done[0] += 1
             self.pbar.setValue(n_done[0])
             self.statusBar().showMessage(f'Loading {n_done[0]}/{n_total} image(s)...')
@@ -3193,6 +3225,8 @@ class EZFIG_GUI(QMainWindow):
             except (ValueError, AttributeError):
                 pass
             QApplication.restoreOverrideCursor()
+            if _figure_replaced():
+                return
             self.pbar.hide()
             self.statusBar().clearMessage()
             result = []
@@ -3676,7 +3710,10 @@ class EZFIG_GUI(QMainWindow):
             # target still on canvas? (it may have been removed meanwhile) — if not,
             # just add the dropped images as a new group on their own
             panel = self.paint.EZFIG_panel
-            combined = ([target] + imgs) if target is not None else imgs
+
+            def holds(shapes):
+                return any(s is target or (isinstance(s, Group) and holds(s.content)) for s in shapes)
+            combined = ([target] + imgs) if target is not None and holds(panel.shapes_to_draw) else imgs
             panel._add_as_new_group(combined, orientation=orientation, remove_from_parents=True)
         self._load_images_then_callback(lst, _combine)
 
@@ -3854,6 +3891,11 @@ class EZFIG_GUI(QMainWindow):
         This slot is called when the value of the size_spinbox changes.
         """
         self.update_size_in_unit()
+        # what was selected when the width was typed: another panel clicked before the
+        # timer ends must not take it
+        selected = self.paint.EZFIG_panel.selected_shape
+        self._width_edit = (self.size_spinbox.value(),
+                            list(selected) if isinstance(selected, list) else selected)
         # Restart the timer every time the value changes
         self.value_changed_timer.start()
 
@@ -3935,6 +3977,7 @@ class EZFIG_GUI(QMainWindow):
     def _maybe_save_before_discard(self, action_label='continuing'):
         """If there are unsaved changes, ask the user. Returns True if the caller
         may proceed (saved or explicitly discarded), False to cancel the action."""
+        self._flush_pending_checkpoints()      # an edit made just before counts too
         if not getattr(self, '_dirty', False):
             return True
         folder = self._recovery_folder()
@@ -3958,6 +4001,31 @@ class EZFIG_GUI(QMainWindow):
         if not append and not self._maybe_save_before_discard('opening another figure'):
             return
         self.reload_state(path_to_xml_file=None, append=append)
+
+    def _become_figure(self, path):
+        """The canvas now shows the file *path*: Save writes to it, and Undo starts here
+        (it used to walk back into the previous figure, which Save then wrote over
+        *path*)."""
+        self.activate_or_reset_undo_redo()
+        self.current_file = path
+        self._mark_clean()
+        # the state Undo comes back to after the first edit
+        QTimer.singleShot(0, lambda: _qt_alive(self) and self._initial_undo_checkpoint())
+
+    def _open_as_current_figure(self, path, action_label=None):
+        """Replace the figure by the file *path* (figure library, recipe, draft); File >
+        Open does the same in the background. *action_label*: ask to save unsaved work
+        first (None when the caller already asked). False: not opened (cancelled, or No
+        to the script question), and the window keeps its figure, file and history."""
+        if action_label and not self._maybe_save_before_discard(action_label):
+            return False
+        if self.reload_state(path, append=False) is False:
+            return False
+        self._cancel_lazy_loading()            # images still loading for the previous figure
+        self._warn_missing_images()            # (it cleared the status bar: say it again there)
+        self._discard_sidecar_stash()          # and its caption, if it was never saved
+        self._become_figure(path)
+        return True
 
     def save_state(self, show_popup=True):
         if self.undo_stack and self.current_index < len(self.undo_stack):
@@ -4029,6 +4097,9 @@ class EZFIG_GUI(QMainWindow):
         if spin_timer is not None and spin_timer.isActive():
             spin_timer.stop()
             self.update_space_and_paint()
+        width_timer = getattr(self, 'value_changed_timer', None)
+        if width_timer is not None and width_timer.isActive():
+            self.on_size_spinbox_value_changed_delayed()
         panel_timer = getattr(self.paint.EZFIG_panel, 'timer', None)
         if panel_timer is not None and panel_timer.isActive():
             panel_timer.stop()
@@ -4051,7 +4122,7 @@ class EZFIG_GUI(QMainWindow):
     def undo(self):
         self._flush_pending_checkpoints()
         recall_required = False
-        if not (self.undo_stack and 0 < self.current_index <= len(self.undo_stack)):
+        if self._nothing_to_undo():
             self.update_button_state()
             return              # nothing to undo: not an edit, the figure stays clean
         if self.undo_stack and 0 < self.current_index <= len(self.undo_stack):
@@ -4163,21 +4234,8 @@ class EZFIG_GUI(QMainWindow):
             # print(properties)
             objects = create_object(list.__name__, properties)
 
-            gui_params = None
-            for elm in reversed(objects):
-                # if there is a font parameter in the xml --> we get it and remove it from the rest of the list
-                if isinstance(elm, SerializableQFont):
-                    self.serializable_font = elm
-                    objects.remove(elm)
-                if isinstance(elm, SerializableGUIparameters):
-                    # we restore main GUI Y spacing and soon maybe other GUI parameters
-                    self.main_space_spinner.blockSignals(True)
-                    self.main_space_spinner.setValue(elm.space)
-                    self.paint.EZFIG_panel.space = elm.space
-                    self.main_space_spinner.blockSignals(False)
-                    self._set_page_background(getattr(elm, 'background', None))
-                    gui_params = elm
-                    objects.remove(elm)
+            gui_params = self._take_page_settings(
+                objects, apply=not append or not self.paint.EZFIG_panel.shapes_to_draw)
 
             if append:
                 self.paint.EZFIG_panel.shapes_to_draw.extend(objects)
@@ -4197,8 +4255,13 @@ class EZFIG_GUI(QMainWindow):
                 if not self.undo_stack:  # if there is no undo --> add one
                     self.save_state(show_popup=False)
 
+    def _nothing_to_undo(self):
+        """No checkpoint, or only the one of the figure as it is now (just opened, new)."""
+        return not (self.undo_stack and 0 < self.current_index <= len(self.undo_stack)) or \
+            (self.current_index == 1 and self.undo_stack[0] == self.last_called_state)
+
     def update_button_state(self):
-        self.undo_button.setEnabled(self.current_index > 0)
+        self.undo_button.setEnabled(not self._nothing_to_undo())
         self.redo_button.setEnabled(len(self.redo_stack) > 0)
 
     # ------------------------------------------------------------------
@@ -4429,14 +4492,16 @@ class EZFIG_GUI(QMainWindow):
             if True:
                 # Build objects without loading pixel data (lazy mode) so the canvas
                 # appears instantly with correct layout, then load images progressively.
-                if getattr(self, '_pyf_reset_undo_pending', False):
-                    self._pyf_reset_undo_pending = False
-                    self.activate_or_reset_undo_redo()
                 Image2D._lazy_mode = True
                 try:
                     objects = create_object(list.__name__, properties)
                 finally:
                     Image2D._lazy_mode = False
+                # only now: a file that cannot be built left the open figure without its
+                # undo history and file name
+                if getattr(self, '_pyf_reset_undo_pending', False):
+                    self._pyf_reset_undo_pending = False
+                    self.activate_or_reset_undo_redo()
                 if getattr(self, '_pyf_replace_pending', False):
                     # File>Open replaces the current figure (only for the first file)
                     self._pyf_replace_pending = False
@@ -4861,24 +4926,34 @@ class EZFIG_GUI(QMainWindow):
         if not getattr(self, '_lazy_img_queue', None) and not getattr(self, '_active_img_loaders', []):
             QApplication.restoreOverrideCursor()
 
-    def _apply_pyf_objects(self, objects):
-        """Apply pre-parsed .pyf objects to the canvas (runs on main thread)."""
+    def _take_page_settings(self, objects, apply=True):
+        """Remove the figure-wide settings (font, gap, background) from the *objects* of
+        a .pyf and, with *apply*, give them to this figure. Returns the GUI parameters."""
         gui_params = None
         for elm in reversed(list(objects)):
+            # if there is a font parameter in the xml --> we get it and remove it from the rest of the list
             if isinstance(elm, SerializableQFont):
-                self.serializable_font = elm
+                if apply:
+                    self.serializable_font = elm
                 objects.remove(elm)
             if isinstance(elm, SerializableGUIparameters):
-                self.main_space_spinner.blockSignals(True)
-                self.main_space_spinner.setValue(elm.space)
-                self.paint.EZFIG_panel.space = elm.space
-                self.main_space_spinner.blockSignals(False)
-                self._set_page_background(getattr(elm, 'background', None))
+                if apply:
+                    self.main_space_spinner.blockSignals(True)
+                    self.main_space_spinner.setValue(elm.space)
+                    self.paint.EZFIG_panel.space = elm.space
+                    self.main_space_spinner.blockSignals(False)
+                    self._set_page_background(getattr(elm, 'background', None))
                 gui_params = elm
                 objects.remove(elm)
+        return gui_params
+
+    def _apply_pyf_objects(self, objects):
+        """Apply pre-parsed .pyf objects to the canvas (runs on main thread)."""
+        # merging into a figure keeps its lettering, gap, background and font
         fresh = not self.paint.EZFIG_panel.shapes_to_draw
+        gui_params = self._take_page_settings(objects, apply=fresh)
         self.paint.EZFIG_panel.shapes_to_draw.extend(objects)
-        if fresh:                       # (merging into a figure keeps its lettering)
+        if fresh:
             self._restore_lettering(gui_params)
         self.paint.EZFIG_panel.set_current_selection(None)
         self.arrange_text_rows()
@@ -4959,7 +5034,12 @@ class EZFIG_GUI(QMainWindow):
             with tempfile.TemporaryDirectory(prefix="arrange_rows_") as directory:
                 path = os.path.join(directory, "snapshot.pyf")
                 self._save_state_to_file(path)
-                result = arrange_rows(path, columns, int(self.size_spinbox.value()), 3, row_counts)
+                # the gap inside the rows, when they all have the same one (3: a new row's;
+                # the Gap box is the space between rows, kept with the figure)
+                gaps = {s.space for s in self.paint.EZFIG_panel.shapes_to_draw
+                        if isinstance(s, Group) and not s.isText and len(s.content) > 1 and s.space is not None}
+                gap = int(gaps.pop()) if len(gaps) == 1 else 3
+                result = arrange_rows(path, columns, int(self.size_spinbox.value()), gap, row_counts)
                 self.save_state(show_popup=False)      # checkpoint: Undo returns here
                 self.reload_state(path, append=False, skip_add_to_stack=True)
             self.paint.EZFIG_panel.update()
@@ -5173,20 +5253,23 @@ class EZFIG_GUI(QMainWindow):
         """
         This slot is called when the timer times out, delaying the execution of the code.
         """
-        value = self.size_spinbox.value()
+        self.value_changed_timer.stop()
+        value, selected = getattr(self, '_width_edit', None) or (
+            self.size_spinbox.value(), self.paint.EZFIG_panel.selected_shape)
+        self._width_edit = None
 
         # print(f"Size spinbox value changed: {value}")
 
         # if there is a selection --> then set its size to the desired value!!
 
-        if self.paint.EZFIG_panel.selected_shape is None:
+        if selected is None:
             # apply to all
             sel = self.paint.EZFIG_panel.shapes_to_draw
         else:
-            if not isinstance(self.paint.EZFIG_panel.selected_shape, list):
-                sel = [self.paint.EZFIG_panel.selected_shape]
+            if not isinstance(selected, list):
+                sel = [selected]
             else:
-                sel = self.paint.EZFIG_panel.selected_shape
+                sel = selected
         if sel:
             # may need to be done several times if nested text label rows
             for iii, cur_sel in enumerate(sel):
@@ -7248,6 +7331,7 @@ class EZFIG_GUI(QMainWindow):
         """Save the current figure (plus its sidecars) to a fresh temp folder for
         an MCP tool. Temp folders are removed by _cleanup_qc_temp_dirs()."""
         import tempfile
+        self._flush_pending_checkpoints()      # the tool gets the edit made just before
         self._cleanup_qc_temp_dirs()
         d = _temp_folders.make('pyf_qc_')
         self._qc_temp_dirs = getattr(self, '_qc_temp_dirs', []) + [d]
@@ -7651,7 +7735,12 @@ class EZFIG_GUI(QMainWindow):
         if res.startswith('ERROR'):
             QMessageBox.warning(self, 'Nothing undone', res)
             return res
-        self.reload_state(path, append=False)
+        if self.reload_state(path, append=False) is False:
+            # No to the script question: the file went back, the window did not
+            self._mark_dirty()
+            self.statusBar().showMessage('The file was restored but not reopened: this window still '
+                                         'shows the figure as it was before the undo.')
+            return res
         self.current_file = path
         self._mark_clean()
         self.statusBar().showMessage(res)
@@ -7804,8 +7893,14 @@ class EZFIG_GUI(QMainWindow):
         except ValueError as e:
             QMessageBox.warning(self, 'Invalid input', str(e))
             return
-        self._run_mcp_mutation(remap_paths,
-                               "Remapped image paths.", **kwargs)
+
+        def run(pyf_path, **kw):
+            res = remap_paths(pyf_path, **kw)
+            if res.startswith('Changed 0 '):
+                return ("ERROR: no image path starts with this folder, so nothing was changed. "
+                        f"Check the old folder:\n{kw.get('old_prefix')}")
+            return res
+        self._run_mcp_mutation(run, "Remapped image paths.", **kwargs)
 
     # --- MCP-parity actions (integrity / ledger / caption / print / fonts) ---
     def check_integrity_action(self):
@@ -8571,7 +8666,14 @@ class EZFIG_GUI(QMainWindow):
                                 'Pixel size and scale-bar length must be numbers.')
             return
 
-        out = os.path.join(folder, "DraftFigure.pyf")
+        # asked before the work, not after it
+        if not self._maybe_save_before_discard('opening the draft'):
+            return
+        # never over an earlier draft: it may have been refined since
+        out, n = os.path.join(folder, "DraftFigure.pyf"), 1
+        while os.path.exists(out):
+            n += 1
+            out = os.path.join(folder, f"DraftFigure_{n}.pyf")
         try:
             self.statusBar().showMessage('Drafting figure, please wait...')
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -8592,11 +8694,11 @@ class EZFIG_GUI(QMainWindow):
             summary = json.loads(res).get('summary', 'Draft created.')
         except Exception:
             summary = 'Draft created.'
-        self.reload_state(out, append=False)
-        self.current_file = out
+        opened = self._open_as_current_figure(out)
         QMessageBox.information(
             self, 'Figure drafted',
-            summary + "\n\nOpened it — drag panels to fine-tune the layout.")
+            summary + ("\n\nOpened it — drag panels to fine-tune the layout." if opened
+                       else f"\n\nIt was saved but not opened here:\n{out}"))
 
     def build_from_recipe_action(self):
         """Build a figure from a YAML/JSON recipe (MCP: build_figure_from_recipe;
@@ -8611,6 +8713,7 @@ class EZFIG_GUI(QMainWindow):
         if not self._maybe_save_before_discard('building a figure from a recipe'):
             return
         from pyfigures.recipe import RecipeNeedsConsent, load_recipe, trust_recipe
+        choice = None
         try:
             self.statusBar().showMessage('Building figure from recipe, please wait...')
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -8625,20 +8728,18 @@ class EZFIG_GUI(QMainWindow):
                     self.statusBar().clearMessage()
                     return
                 if choice == 'always':
-                    trust_recipe(load_recipe(recipe))
+                    trust_recipe(load_recipe(recipe), recipe)
                 QApplication.setOverrideCursor(Qt.WaitCursor)
                 res = build_figure_from_recipe(recipe, allow_scripts=True)
                 # its script panels were just allowed: opening the figure does not ask again
-                from pyfigures import script_trust
-                with open(res['output'], encoding='utf-8') as f:
-                    script_trust.accept_xml(f.read())
+                self._trust_scripts_of(res['output'])
         except RecipeChecksFailed as e:
             # built and saved, only the checks failed: open it so it can be fixed
             QApplication.restoreOverrideCursor()
             self.statusBar().clearMessage()
-            self.reload_state(e.output, append=False)
-            self.current_file = e.output
-            self._mark_clean()
+            if choice:                         # its script panels were just allowed
+                self._trust_scripts_of(e.output)
+            self._open_as_current_figure(e.output)
             QMessageBox.warning(self, 'Recipe checks failed', str(e))
             return
         except RecipeError as e:
@@ -8654,13 +8755,18 @@ class EZFIG_GUI(QMainWindow):
             return
         QApplication.restoreOverrideCursor()
         self.statusBar().clearMessage()
-        self.reload_state(res['output'], append=False)
-        self.current_file = res['output']
-        self._mark_clean()
         msg = res['summary']
+        if not self._open_as_current_figure(res['output']):
+            msg += f"\n\nIt was saved but not opened here:\n{res['output']}"
         if res.get('warnings'):
             msg += "\n\nWarnings:\n- " + "\n- ".join(res['warnings'])
         QMessageBox.information(self, 'Figure built from recipe', msg)
+
+    def _trust_scripts_of(self, path):
+        """The user just allowed what *path* was built from: opening it does not ask again."""
+        from pyfigures import script_trust
+        with open(path, encoding='utf-8') as f:
+            script_trust.accept_xml(f.read())
 
     def _ask_recipe_code(self, recipe, code):
         """'once', 'always' or None (Cancel, the default): may the recipe's Python run?"""
@@ -8733,15 +8839,7 @@ class EZFIG_GUI(QMainWindow):
             return
         row = listw.currentRow()
         if 0 <= row < len(results):
-            path = results[row]["path"]
-            # like File > Open: offer to save, and start a fresh undo history
-            # (Undo used to walk back into the previous figure)
-            if not self._maybe_save_before_discard('opening another figure'):
-                return
-            self.reload_state(path, append=False)
-            self.activate_or_reset_undo_redo()
-            self.current_file = path
-            self._mark_clean()
+            self._open_as_current_figure(results[row]["path"], 'opening another figure')
 
     def compare_version_action(self):
         """Visually diff the current figure against another .pyf
@@ -8807,6 +8905,7 @@ class EZFIG_GUI(QMainWindow):
                                          extensions="Supported Files (*.pyf);;All Files (*)",
                                          default_ext='.pyf')
         if output_filename:
+            self._flush_pending_checkpoints()      # an edit made just before goes in too
 
             # this is the consolidation code first attempt
             full_list_of_filenames_to_consolidate, full_list_of_images = self.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
@@ -8848,11 +8947,12 @@ class EZFIG_GUI(QMainWindow):
 
             # clone all and save it as a .pyf file
 
+            # caption / stats / alt text of the figure before it becomes the new file
+            sidecar_base_before = self._sidecar_base()
+
             # save all
             self._save_state_to_file(output_filename)
             self.reload_state(output_filename, append=False, skip_add_to_stack=True)
-
-            self.activate_or_reset_undo_redo()
 
             # now list all images again and replace the names in the files by the consolidated version and then save it again with same name
 
@@ -8869,11 +8969,15 @@ class EZFIG_GUI(QMainWindow):
             if consolidate_plot_tables(output_filename, save_output_folder):
                 self.reload_state(output_filename, append=False, skip_add_to_stack=True)
             # caption / stats sidecars follow the figure to its consolidated file
-            self._copy_sidecars(self._sidecar_base(),
-                                os.path.splitext(output_filename)[0])
+            self._move_sidecars(sidecar_base_before, os.path.splitext(output_filename)[0])
+            # its sources are the copies now: the next open compares with these
+            try:
+                from pyfigures.source_snapshot import record as _record_sources
+                _record_sources(output_filename)
+            except Exception:
+                logger.error('could not record the source snapshot:\n' + traceback.format_exc())
             # the figure now lives in the consolidated file: Save should target it
-            self.current_file = output_filename
-            self._mark_clean()
+            self._become_figure(output_filename)
 
     def open_poster_designer(self):
         # Lazily imported and fully self-contained: the poster module shares no
@@ -9128,11 +9232,22 @@ class EZFIG_GUI(QMainWindow):
         except Exception:
             logger.debug('ignored', exc_info=True)
 
+    def _move_sidecars(self, base_before, new_base):
+        """The caption, statistics, alt text... of the figure go with it to its new file, with
+        what the chat wrote and nobody saved yet."""
+        chat = getattr(self, '_chat_sidecars', None)
+        if chat is not None:
+            chat.copy_sidecars_to(new_base, base_before, becomes_figure=True)
+        else:
+            self._copy_sidecars(base_before, new_base)
+
     def save_pyfigures(self, file='auto'):
         # print('SAVING AS PZF CALLED')
         # Returns True if the figure was written to disk, False if the user
         # cancelled the dialog or nothing was saved (used by the save-before-discard
         # prompt to decide whether it's safe to proceed).
+
+        self._flush_pending_checkpoints()      # an edit made just before is saved too
 
         # where the caption/stats sidecars live right now (old file or the
         # unsaved-figure stash) — they must follow the figure to its new name
@@ -9174,8 +9289,7 @@ class EZFIG_GUI(QMainWindow):
                                      'Nothing was written. Close the program that may hold the '
                                      'file, or use File > Save As to save it elsewhere.')
                 return False
-            self._copy_sidecars(sidecar_base_before,
-                                os.path.splitext(self.current_file)[0])
+            self._move_sidecars(sidecar_base_before, os.path.splitext(self.current_file)[0])
             # snapshot of the source files: the next open reports any that changed
             try:
                 from pyfigures.source_snapshot import record as _record_sources

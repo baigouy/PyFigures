@@ -615,7 +615,8 @@ def _text_item(el, m, st):
           "size": _float(st.get("font-size", 12), 12.0) * _scale_of(m),
           "family": portable_family(st.get("font-family", "")),
           "bold": bold, "italic": str(st.get("font-style", "")).lower() in ("italic", "oblique"),
-          "color": color, "rotation": _angle_of(m)}
+          "color": color, "rotation": _angle_of(m),
+          "opacity": _float(st.get("opacity", 1), 1.0) * _float(st.get("fill-opacity", 1), 1.0)}
     marker = _parse_math_marker(text.strip())
     if marker is not None:
         from pyfigures.office_math import latex_to_unicode
@@ -847,6 +848,10 @@ def write_pptx(scene, out_path):
 def _pptx_image(shapes, it, emu):
     pic = shapes.add_picture(io.BytesIO(it["png"]), emu(it["cx"] - it["w"] / 2),
                              emu(it["cy"] - it["h"] / 2), emu(it["w"]), emu(it["h"]))
+    if it.get("opacity", 1.0) < 0.999:
+        from pptx.oxml.ns import qn
+        blip = pic._element.find(".//" + qn("a:blip"))
+        blip.insert(0, blip.makeelement(qn("a:alphaModFix"), {"amt": str(int(round(it["opacity"] * 100000)))}))
     if abs(it["rotation"]) > 0.01:
         pic.rotation = it["rotation"] % 360
 
@@ -925,6 +930,7 @@ def _pptx_text(shapes, it, emu, RGBColor, Pt, MSO_AUTO_SIZE):
         f.bold = r["bold"]
         f.italic = r["italic"]
         f.color.rgb = RGBColor(*r["color"])
+        _set_alpha(f.fill, it.get("opacity", 1.0))
     if abs(it["rotation"]) > 0.01:
         tb.rotation = it["rotation"] % 360
 
@@ -1037,12 +1043,13 @@ def write_jsx(scene, out_path):
         "    else { q.stroked = false; } }",
         "  var op = Math.max(fill ? fop : 0, stroke ? sop : 0);",
         "  if (op < 1) { (subs.length > 1 ? host : items[0]).opacity = op * 100; } }",
-        "function txt(parent, s, x, y, size, color, names, rot) {",
+        "function txt(parent, s, x, y, size, color, names, rot, op) {",
         "  var t = parent.textFrames.pointText([0, 0]); t.contents = s;",
         "  var a = t.textRange.characterAttributes; a.size = size;",
         "  a.fillColor = rgb(color[0], color[1], color[2]);",
         "  var f = font(names); if (f) { a.textFont = f; }",
         "  if (rot) { t.rotate(-rot); }",
+        "  if (op < 1) { t.opacity = op * 100; }",
         "  var an = t.anchor; t.translate(x - an[0], -y - an[1]); }",
     ]
     n_img = 0
@@ -1070,10 +1077,10 @@ def write_jsx(scene, out_path):
                     parent, json.dumps(subs), json.dumps(fill), _r(it["fill_opacity"]),
                     json.dumps(stroke), _r(it["stroke_opacity"]), _r(max(0.25, it["stroke_width"]))))
             else:
-                lines.append("txt(%s, %s, %s, %s, %s, %s, %s, %s);" % (
+                lines.append("txt(%s, %s, %s, %s, %s, %s, %s, %s, %s);" % (
                     parent, json.dumps(it["text"], ensure_ascii=False), _r(it["x"]), _r(it["y"]),
                     _r(it["size"]), json.dumps(list(it["color"])), json.dumps(_ps_names(it)),
-                    _r(it["rotation"]) if abs(it["rotation"]) > 0.01 else 0))
+                    _r(it["rotation"]) if abs(it["rotation"]) > 0.01 else 0, _r(it.get("opacity", 1.0))))
     lines.append("})();")
     # a BOM makes ExtendScript read the file as UTF-8 (µ, ±, Greek letters);
     # atomic: an interrupted write left a truncated script over the previous export
@@ -1165,7 +1172,8 @@ def vectorcraft_document(scene, title="PyFigures figure", generator="PyFigures")
         color = it.get("color") or (0, 0, 0)
         runs = [{"text": run["text"], "style": _vc_text_style(run, color)} for run in _runs(it)]
         a, b, c, d = _vc_rot(it["rotation"])
-        return {"id": nid(),
+        faded = {"opacity": _r(it["opacity"])} if it.get("opacity", 1.0) < 0.999 else {}
+        return {"id": nid(), **faded,
                 "name": it["text"][:40],
                 "appearance": {"items": [{"kind": "fill", "paint": _vc_paint(color)},
                                          {"kind": "stroke", "paint": {"type": "none"}, "width": 0.0}]},
@@ -1270,14 +1278,14 @@ def _dc_body():
             "columns": None, "colSpacing": None, "warp": None, "rtlCol": None, "upright": None}
 
 
-def _dc_run(run, color):
+def _dc_run(run, color, alpha=1.0):
     return {"text": run["text"],
             "props": {"font": run.get("family") or "Arial", "fontEa": None, "fontCs": None,
                       "fontSym": None, "size": round((run.get("size") or 12.0) * 2) / 2,
                       "bold": bool(run.get("bold")), "italic": bool(run.get("italic")),
                       "underline": None, "underlineColor": None, "strike": None, "baseline": None,
                       "caps": None, "spacing": None, "kern": None,
-                      "fill": _dc_fill(run.get("color") or color), "outline": None,
+                      "fill": _dc_fill(run.get("color") or color, alpha), "outline": None,
                       "highlight": None, "link": None, "lang": None, "shadow": None, "glow": None,
                       "noProof": None}}
 
@@ -1346,7 +1354,7 @@ def deckcraft_document(scene, title="PyFigures figure"):
         h = it["size"] * 1.2
         left, top = _rotated_box(it, w, h)
         text = {"body": _dc_body(),
-                "paragraphs": [{"level": 0, "runs": [_dc_run(r, color) for r in _runs(it)]}]}
+                "paragraphs": [{"level": 0, "runs": [_dc_run(r, color, it.get("opacity", 1.0)) for r in _runs(it)]}]}
         return _dc_shape(nid(), "TextBox", _dc_xfrm(left, top, w, h, it["rotation"]),
                          {"type": "shape"}, fill={"kind": "none"}, text=text, textBox=True)
 

@@ -1063,7 +1063,7 @@ class MyWidget(QWidget):
             # column came out 137 mm — and cut off anything beyond the page.)
             # *svg_dpi* is kept for compatibility and no longer changes the size.
             import math
-            from qtpy.QtCore import QSizeF, QMarginsF, QRectF
+            from qtpy.QtCore import QSizeF, QMarginsF    # not QRectF: the .qpic branch uses the global one
             bounds = self.updateBounds()
             fig_w = max(1.0, float(bounds.width()))
             fig_h = max(1.0, float(bounds.height()))
@@ -1464,16 +1464,46 @@ class MyWidget(QWidget):
     @classmethod
     def _label_text_to_latex(cls, text):
         """Convert a run of plain text to LaTeX, preserving $...$ math verbatim
-        and escaping LaTeX specials everywhere else. Unbalanced $ → treat as
-        plain. Soft/hard line breaks inside a run become \\\\."""
-        text = text.replace('\r\n', '\n').replace(' ', '\n').replace('\n', r' \\ ')
-        if text.count('$') % 2 != 0:
-            return cls._latex_escape(text)
-        parts = text.split('$')
-        out = []
-        for i, p in enumerate(parts):
-            out.append('$' + p + '$' if i % 2 == 1 else cls._latex_escape(p))
-        return ''.join(out)
+        (what the canvas typesets as maths: 'costs $5 and $6' is plain text)
+        and escaping LaTeX specials everywhere else. Soft/hard line breaks inside a run become \\\\."""
+        from batoolset.drawings.math_text import MATH
+
+        def plain(s):
+            return cls._latex_escape(s.replace(r'\$', '$'))     # \$ is a literal dollar in a label
+
+        def convert(line):
+            out, at = [], 0
+            for m in MATH.finditer(line):
+                out += [plain(line[at:m.start()]), m.group(0)]
+                at = m.end()
+            return ''.join(out) + plain(line[at:])
+        return r' \\ '.join(convert(line) for line in cls._text_lines(text))
+
+    @staticmethod
+    def _text_lines(text):
+        """*text* cut at its line breaks (<br> is U+2028 in a label)."""
+        return text.replace('\r\n', '\n').replace('\u2028', '\n').split('\n')
+
+    @staticmethod
+    def _latex_label_put(ann, latex, x0, y0, width, height):
+        """The \\put line that places *latex* where the canvas draws the label *ann*."""
+        orientation = getattr(ann, 'text_orientation', None) or 'X'
+        theta = float(getattr(ann, 'theta', None) or 0)
+        vertical = 'X' not in orientation
+        turn = (90 if vertical else 0) + (180 if '-' in orientation else 0) + theta    # clockwise, as Qt
+        x, y = ann.x() - x0, ann.y() - y0       # picture y is measured from the bottom
+        if not turn % 360:
+            return (f"    \\put({x / width:.4f},{(height - y) / width:.4f}){{"
+                    f"\\makebox(0,0)[lt]{{\\smash{{{latex}}}}}}}%")
+        # turned text is placed by its centre; theta turns it about the centre of the unturned box
+        w, h = ann.width(), ann.height()
+        dx, dy = ((h - w) / 2, (w - h) / 2) if vertical else (0, 0)
+        t = math.radians(theta)
+        cx = x + w / 2 + dx * math.cos(t) - dy * math.sin(t)
+        cy = y + h / 2 + dx * math.sin(t) + dy * math.cos(t)
+        angle = (180 - turn) % 360 - 180
+        return (f"    \\put({cx / width:.4f},{(height - cy) / width:.4f}){{"
+                f"\\makebox(0,0){{\\rotatebox{{{angle:g}}}{{{latex}}}}}}}%")
 
     @staticmethod
     def _qt_enum(owner, *names):
@@ -1548,9 +1578,13 @@ class MyWidget(QWidget):
                 while not it.atEnd():
                     frag = it.fragment()
                     if frag.isValid():
-                        txt = frag.text()
-                        if txt:
-                            runs.append(cls._run_to_latex(txt, frag.charFormat()))
+                        # a break inside a run ends the line: it cannot sit inside \textbf{}
+                        for k, txt in enumerate(cls._text_lines(frag.text())):
+                            if k:
+                                lines.append(''.join(runs))
+                                runs = []
+                            if txt:
+                                runs.append(cls._run_to_latex(txt, frag.charFormat()))
                     it += 1
                 lines.append(''.join(runs))
                 if block == doc.lastBlock():
@@ -1617,12 +1651,7 @@ class MyWidget(QWidget):
                 continue
             if getattr(a, 'is_letter', False) and r'\textbf{' not in latex:
                 latex = r'\textbf{' + latex + '}'
-            x = (a.x() - X0) / W
-            y = (H - (a.y() - Y0)) / W  # picture y is measured from the bottom
-            puts.append(
-                f"    \\put({x:.4f},{y:.4f}){{"
-                f"\\makebox(0,0)[lt]{{\\smash{{{latex}}}}}}}%"
-            )
+            puts.append(self._latex_label_put(a, latex, X0, Y0, W, H))
 
         tex = (
             "%% PyFigures 'PDF + LaTeX' export.\n"
@@ -3451,7 +3480,7 @@ class MyWidget(QWidget):
                     except Exception:
                         logger.debug('ignored', exc_info=True)
 
-                for shape in self.shapes_to_draw:
+                for shape in list(self.shapes_to_draw):     # a copy: emptied rows are removed below
                     for elm in lst:
                         try:
                             shape.remove(elm)

@@ -11,7 +11,7 @@ import sys
 import os
 from batoolset.drawings.shapes.Position import Position
 from batoolset.drawings.shapes.txt2d import TAText2D
-from qtpy.QtWidgets import QApplication, QMainWindow, QAction, QTextEdit, QColorDialog, QFontDialog, QFileDialog, QMenu, QToolButton, QLabel, QSpinBox, QPushButton,QWidget, QVBoxLayout, QSizePolicy,QToolBar,QComboBox,QGroupBox
+from qtpy.QtWidgets import QApplication, QMainWindow, QAction, QTextEdit, QColorDialog, QFontDialog, QFileDialog, QMenu, QToolButton, QLabel, QSpinBox, QDoubleSpinBox, QPushButton,QWidget, QVBoxLayout, QSizePolicy,QToolBar,QComboBox,QGroupBox
 # from qtpy.QtCore import QObject, QEvent
 from qtpy.QtGui import QTextCursor, QFont, QTextCharFormat, QColor, QIcon, QPalette,QTextDocument, QTextOption,QBrush
 from qtpy.QtCore import Qt, QSize
@@ -172,7 +172,10 @@ class TextEditor(QWidget):
             # Apply bg color and default font AFTER setDocument so nothing resets them
             if isinstance(associated_text, TAText2D):
                 self.set_textedit_bg_color(associated_text.fill_color)
-                self.textDocument.setDefaultFont(_get_default_font())
+                # only a new label gets the default font: a label with no size of its own
+                # changed size as soon as an editor was opened on it
+                if self.textDocument.toPlainText() == 'Your text here':
+                    self.textDocument.setDefaultFont(_get_default_font())
         self.associated_text = associated_text
         # self.textChanged = Signal(str)
         if isinstance(self.associated_text, TAText2D): # if the text is a tatext then update it when needed
@@ -383,13 +386,16 @@ class TextEditor(QWidget):
 
         toolbar.addAction(self.fontAction)
         # self.fontSizeLabel = QLabel('Ft Size:')
-        self.fontSizeSpinner = QSpinBox()
+        self.fontSizeSpinner = QDoubleSpinBox()
+        self.fontSizeSpinner.setDecimals(1)
         # self.fontSizeSpinner.setFocusPolicy(Qt.NoFocus)
         self.fontSizeSpinner.setMinimum(1)
         self.fontSizeSpinner.setMaximum(100)
-        self.fontSizeSpinner.setValue(12)
+        self.show_font_size()
         # self.fontSizeSpinner.valueChanged.connect(self.setFontSize)
         self.fontSizeSpinner.valueChanged.connect(self.setFontSizeFromSpinner)
+        self.textEdit.currentCharFormatChanged.connect(self.show_font_size)
+        self.textEdit.cursorPositionChanged.connect(self.show_font_size)
         # toolbar.addWidget(self.fontSizeLabel)
         toolbar.addWidget(self.fontSizeSpinner)
         toolbar.addAction(self.fontAction)
@@ -900,7 +906,7 @@ class TextEditor(QWidget):
             # cursor.setCharFormat(charFormat) # in this case I should not merge but directly update it
             self.textEdit.setFocus()
             self._reset_cursor(cursor, initial_selection)
-            self.setFontSize(font.pointSize())
+            self.setFontSize(font.pointSizeF())
 
     def setBackgroundColor(self):
         # if color is None:
@@ -1120,9 +1126,29 @@ class TextEditor(QWidget):
 
 
 
+    _applying_font_size = False
+
+    def show_font_size(self, *_):
+        """The size box shows the size of the text at the cursor, without applying it."""
+        if self._applying_font_size:
+            return                      # the box itself is being used: "12" is typed as 1, then 12
+        cursor = self.textEdit.textCursor()
+        cursor.setPosition(cursor.selectionEnd())
+        if cursor.atBlockStart():
+            cursor.movePosition(QTextCursor.NextCharacter)       # a format is read before the cursor
+        size = cursor.charFormat().fontPointSize() or self.textDocument.defaultFont().pointSizeF()
+        if size > 0:
+            self.fontSizeSpinner.blockSignals(True)
+            self.fontSizeSpinner.setValue(size)
+            self.fontSizeSpinner.blockSignals(False)
+
     def setFontSizeFromSpinner(self):
         font_size = self.fontSizeSpinner.value()
-        self.setFontSize(font_size)
+        self._applying_font_size = True
+        try:
+            self.setFontSize(font_size)
+        finally:
+            self._applying_font_size = False
 
     # def setFontSize(self, font_size):
     #     if font_size > 0:  # Check if the font size is valid

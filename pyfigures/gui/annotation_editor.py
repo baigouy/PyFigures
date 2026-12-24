@@ -1218,8 +1218,11 @@ class VectorialDrawPane2(QWidget):
                 # do a popup for editing the text --> make it a dialog as the others maybe
                 # TODO
                 # --> in a way this is simpler!!!!
-                text = self.selected_shape[0].getHtmlText()
-                editor = TextEditor(self.selected_shape[0], select_all=True)
+                shape = self.selected_shape[0]
+                text = shape.getHtmlText()
+                # the editor changes these on the label itself: Cancel puts them back
+                before = {k: getattr(shape, k) for k in ('placement', 'text_orientation', 'fill_color')}
+                editor = TextEditor(shape, select_all=True)
 
                 custom_dialog = CustomDialog(title="Edit text", message="Do you want to proceed?", main_widget=editor, parent=self, options=['Ok','Cancel'], auto_adjust=True) # that is really very good --> I can do it like that
                 # custom_dialog.adjustSize()
@@ -1233,7 +1236,10 @@ class VectorialDrawPane2(QWidget):
                     self.shapeChanged.emit()
                     self.selectionChanged.emit()
                 else:
-                    self.selected_shape[0].setText(text)
+                    for k, v in before.items():
+                        setattr(shape, k, v)
+                    shape.setText(text)
+                    self.update()
 
             if isinstance(self.selected_shape[0], ScaleBar):
                 scale_bar = self.selected_shape[0]
@@ -3305,9 +3311,9 @@ class MainWindow(QWidget):
             self.script_text_edit.setText(
                 self.qt_viewer.background.custom_loading_script if self.qt_viewer.background.custom_loading_script else '')
             bg = self.qt_viewer.background
-            # read first: setting the widgets below saves them all back into the panel
+            # setting the widgets below must not save them back into the panel
             from batoolset.drawings.shapes.image2d import parse_text_parts
-            self._publication_parts_loaded = False
+            self._publication_loaded = False
             parts = parse_text_parts(getattr(bg, 'publication_text_parts', None))
             self.publication_style_checkbox.setChecked(getattr(bg, 'publication_style', True))
             self.publication_font_size_spinbox.setValue(getattr(bg, 'publication_font_size', 12))
@@ -3332,13 +3338,13 @@ class MainWindow(QWidget):
                     spin.setValue((parts.get(part) or {}).get('pt') or 0)
                 with QSignalBlocker(self.publication_part_font_edits[part]):
                     self.publication_part_font_edits[part].setText((parts.get(part) or {}).get('font') or '')
-            self._publication_parts_loaded = True
             self.on_publication_font_radio_changed()
 
             svg_stroke = getattr(bg, 'publication_svg_stroke_width', 0.65)
             self.publication_svg_stroke_check.setChecked(svg_stroke is not None)
             self.publication_svg_stroke_spinbox.setValue(svg_stroke if svg_stroke is not None else 0.65)
             self.publication_svg_stroke_spinbox.setEnabled(svg_stroke is not None)
+            self._publication_loaded = True
             self.comments_text_edit.setText(
                 self.qt_viewer.background.user_comments if self.qt_viewer.background.user_comments else '')
             self.input_file_widget.path.setText(
@@ -3662,7 +3668,8 @@ class MainWindow(QWidget):
         self.on_publication_style_changed()
 
     def on_publication_style_changed(self):
-        if self.qt_viewer.background:
+        # until the panel's own values are shown, the widgets hold defaults, not the user's choice
+        if self.qt_viewer.background and getattr(self, '_publication_loaded', False):
             bg = self.qt_viewer.background
             bg.publication_style = self.publication_style_checkbox.isChecked()
             bg.publication_font_size = self.publication_font_size_spinbox.value()
@@ -3678,8 +3685,6 @@ class MainWindow(QWidget):
                 bg.publication_font = None
             bg.publication_svg_stroke_width = (self.publication_svg_stroke_spinbox.value()
                                                if self.publication_svg_stroke_check.isChecked() else None)
-            if not getattr(self, '_publication_parts_loaded', False):
-                return            # the editor is being set up: its part rows are not the panel's yet
             parts = {}
             for part, spin in getattr(self, 'publication_part_size_spinboxes', {}).items():
                 style = {}
