@@ -21,6 +21,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from .app import (
     _warn,
 )
+from pyfigures import temp_folders as _temp_folders
 
 # ---------------------------------------------------------------------------
 # XML helpers
@@ -3220,7 +3221,7 @@ def _restyle_html_batch(htmls: list[str], **attrs) -> list[str] | str:
     subprocess for all of them. Returns the new texts, or an error string."""
     if not htmls:
         return []
-    workdir = tempfile.mkdtemp(prefix="pyf_style_")
+    workdir = _temp_folders.make("pyf_style_")
     params_path = os.path.join(workdir, "params.json")
     out_path = os.path.join(workdir, "out.json")
     with open(params_path, "w", encoding="utf-8") as f:
@@ -3262,7 +3263,7 @@ def _font_report(resolve=()) -> dict | str:
     """The font report of pyfigures.gui.portable_fonts (installed families, the
     family each of *resolve* is really drawn and exported in). Qt is needed, so
     it runs in a subprocess. Returns the dict, or an error string."""
-    out_json = os.path.join(tempfile.mkdtemp(prefix="pyf_fonts_"), "fonts.json")
+    out_json = os.path.join(_temp_folders.make("pyf_fonts_"), "fonts.json")
     args = ["fonts", out_json]
     if resolve:
         args += ["--resolve", *resolve]

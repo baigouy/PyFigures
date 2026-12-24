@@ -201,6 +201,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     global _JOB
     _JOB = _children_die_with_me()
+    from pyfigures.temp_folders import clean_old_in_background
+    clean_old_in_background()
     server = mcp
     if a.tools == "categories":
         from .mcp_tools.category_surface import build

@@ -30,6 +30,7 @@ from pyfigures.poster.poster_shapes import (
     PosterImage, PosterBackground, PosterText, PosterPage, PAGE_KIND_LABELS, PAGE_KINDS,
 )
 from pyfigures.poster.poster_align import compute_snaps
+from pyfigures import temp_folders as _temp_folders
 
 ROTATE_HANDLE_RADIUS_PX = 6
 RESIZE_HANDLE_SIZE_PX = 7
@@ -798,7 +799,7 @@ class PosterCanvas(QWidget):
             return
         self._vector_export_active = True
         self._svg_embeds = []
-        tmp_dir = tempfile.mkdtemp(prefix='pyf_poster_vec_')
+        tmp_dir = _temp_folders.make('pyf_poster_vec_')
         rendered = {}
         touched = []
         try:

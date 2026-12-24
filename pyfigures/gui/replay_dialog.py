@@ -17,6 +17,7 @@ from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDi
                             QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from pyfigures.assistant import chat_replay as R
+from pyfigures import temp_folders as _temp_folders
 
 _GREY, _RED, _GREEN = QColor(140, 140, 140), QColor(200, 40, 40), QColor(30, 140, 60)
 
@@ -246,7 +247,7 @@ class ReplayDialog(QDialog):
                 self._follow(shared)
             self.runner = R.Runner(document_of(self.window))
         if self.snapshot is None:
-            self.snapshot = str(Path(tempfile.mkdtemp(prefix='pyfigures_replay_')) / 'before.pyf')
+            self.snapshot = str(Path(_temp_folders.make('pyfigures_replay_')) / 'before.pyf')
             self.window._save_state_to_file(self.snapshot)
 
     def _follow(self, window):

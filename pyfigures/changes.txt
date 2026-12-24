@@ -1,3 +1,12 @@
+24/12/2026
+-many fixes after a full code review; the main ones:
+-"Join this row" keeps the panel; a failed save, export or .pyf opening is said and never loses the open figure
+-undoing back to the saved figure no longer asks to save; Ctrl+V pastes files copied in the file manager; Ctrl+wheel zooms around the mouse
+-opening a figure with PyFigures' own plots no longer asks the security question; a recipe asks before running code (--allow-scripts on the command line)
+-System (auto) theme follows Windows while PyFigures runs; tutorial bubbles, hints and icons take the theme's colours
+-MCP server: three tools listed by default (--tools all for every tool), this computer only unless --allow-remote
+-temporary folders are removed (7 days after a crash)
+
 08/12/2026
 -View → Theme: added Warm (cream and brown); themes now come from batoolset.theme, shared by all the apps; System (auto) also follows Windows on Qt 6.4, and the chat panel takes the theme colours
 

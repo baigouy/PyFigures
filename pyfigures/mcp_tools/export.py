@@ -56,6 +56,7 @@ from .qc import (
     check_scale_consistency,
     check_text_consistency,
 )
+from pyfigures import temp_folders as _temp_folders
 
 # ---------------------------------------------------------------------------
 # rendering (figure -> image)
@@ -215,12 +216,12 @@ def preview_panel_source(pyf_path: str, group_path: list[int], image_index: int,
         raise ValueError("view must be 'source' (plain pixels with rulers) or 'figure' (as shown)")
     if view == "figure":
         from ..panel_source_preview import preview_panel_as_shown
-        out = os.path.join(tempfile.mkdtemp(prefix="pyf_panel_"), "panel_as_shown.png")
+        out = os.path.join(_temp_folders.make("pyf_panel_"), "panel_as_shown.png")
         text = preview_panel_as_shown(panel, out, title=f"group {group_path} image {image_index}",
                                       region=region, letters=letters, texts=texts,
                                       scale_bar=scale_bar, rois=rois, insets=insets)
         return [text, Image(path=out)]
-    out = os.path.join(tempfile.mkdtemp(prefix="pyf_panel_"), "panel_source.png")
+    out = os.path.join(_temp_folders.make("pyf_panel_"), "panel_source.png")
     text = preview_panel(panel, out, title=f"group {group_path} image {image_index}", brighten=brighten,
                          region=region)
     return [text, Image(path=out)]
@@ -240,7 +241,7 @@ def render_preview(pyf_path: str, dpi: int = 100, max_dimension: int = 1400) -> 
     """
     if not os.path.isfile(pyf_path):
         raise ValueError(f"no such .pyf file: {pyf_path}")
-    tmp = os.path.join(tempfile.mkdtemp(prefix="pyf_preview_"), "preview.png")
+    tmp = os.path.join(_temp_folders.make("pyf_preview_"), "preview.png")
     ok, msg = _run_render(pyf_path, tmp, dpi)
     if not ok:
         raise RuntimeError(f"could not render preview: {msg}")
@@ -993,7 +994,7 @@ def style_annotation(
     current_html = _decode(elem.findtext("text")) or ""
 
     # Restyle the HTML in a Qt subprocess (keeps this server Qt-free / crash-safe).
-    workdir = tempfile.mkdtemp(prefix="pyf_style_")
+    workdir = _temp_folders.make("pyf_style_")
     params_path = os.path.join(workdir, "params.json")
     out_path = os.path.join(workdir, "out.html")
     with open(params_path, "w", encoding="utf-8") as f:
@@ -1222,7 +1223,7 @@ def export_review(pyf_path: str, out_html: str, dpi: int = 150) -> str:
     if not out_html.lower().endswith((".html", ".htm")):
         return "ERROR: out_html must end in .html"
     out_html = os.path.abspath(out_html)
-    tmp_png = os.path.join(tempfile.mkdtemp(prefix="pyf_review_"), "fig.png")
+    tmp_png = os.path.join(_temp_folders.make("pyf_review_"), "fig.png")
     ok, msg = _run_render(pyf_path, tmp_png, dpi)
     if not ok:
         return f"ERROR: could not render figure for review: {msg}"
@@ -1992,7 +1993,7 @@ def export_figure_diff(old_pyf: str, new_pyf: str, out_html: str, dpi: int = 150
         return "ERROR: out_html must end in .html"
     out_html = os.path.abspath(out_html)
 
-    tmp = tempfile.mkdtemp(prefix="pyf_diff_")
+    tmp = _temp_folders.make("pyf_diff_")
     old_png = os.path.join(tmp, "old.png")
     new_png = os.path.join(tmp, "new.png")
     diff_png = os.path.join(tmp, "diff.png")
@@ -2087,7 +2088,7 @@ def export_print_ready(
         return "ERROR: dpi must be at least 100."
     out_path = os.path.abspath(out_path)
 
-    tmp_png = os.path.join(tempfile.mkdtemp(prefix="pyf_print_"), "render.png")
+    tmp_png = os.path.join(_temp_folders.make("pyf_print_"), "render.png")
     ok, msg = _run_render(pyf_path, tmp_png, dpi)
     if not ok:
         return f"ERROR: could not render figure: {msg}"
@@ -2152,7 +2153,7 @@ def check_image_integrity(
         return f"ERROR: no such .pyf file: {pyf_path}"
     if not 0 <= hamming_threshold <= 64:
         return "ERROR: hamming_threshold must be between 0 and 64."
-    out_json = os.path.join(tempfile.mkdtemp(prefix="pyf_integrity_"), "report.json")
+    out_json = os.path.join(_temp_folders.make("pyf_integrity_"), "report.json")
     # integrity_ops writes JSON to out_json (never stdout, which Fiji/JVM can
     # pollute); run it directly in a subprocess to isolate any loader crash.
     cmd = [sys.executable, "-m", "pyfigures.gui.integrity_ops", pyf_path, out_json,
@@ -2612,7 +2613,7 @@ def simulate_color_blindness(pyf_path: str, cvd_type: str = "deuteranopia",
         # was found out only after rendering: "unknown file extension: "
         raise ValueError(f"out_path must end in .png, .jpg or .tif (got {out_path!r})")
 
-    tmp = os.path.join(tempfile.mkdtemp(prefix="pyf_cvd_"), "fig.png")
+    tmp = os.path.join(_temp_folders.make("pyf_cvd_"), "fig.png")
     ok, msg = _run_render(pyf_path, tmp, dpi)
     if not ok:
         raise RuntimeError(f"could not render figure: {msg}")

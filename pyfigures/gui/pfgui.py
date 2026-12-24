@@ -20,8 +20,6 @@ from pyfigures.gui.about_dialog_pzf import AboutDialog
 from batoolset.icons.tools import get_icon
 from batoolset.dicts.tools import dict_diff
 from batoolset.files.tools import smart_name_parser
-from pyfigures.gui.keep_tst_images_for_pzf import mega_image_tst, mini_test, mini_tst_svg_rotation, \
-    mini_figure, tst_stacks_n_sizes, tst_empties_and_templates, tst_scale_bar, channel_n_lut_test
 # import pzfconfig  # path to the consolidated file and variables shared throughout the software
 from batoolset.xmls.tools import _replace_filename_tags, _update_filename_of_consolidated_files  # , _remove_insets
 from pyfigures.gui.user_extra_translation import ExtraTranslationWidget
@@ -76,16 +74,13 @@ from batoolset.drawings.shapes.scalebar import ScaleBar
 from batoolset.drawings.shapes.square2d import Square2D
 from batoolset.drawings.shapes.txt2d import TAText2D
 from pyfigures.gui.scrollableEZFIG import scrollable_EZFIG
-from batoolset.tools.qthandler import XStream, QtHandler
 from batoolset.uis.blinker import Blinker
 from batoolset.GUI.overlay_hints import Overlay
 import atexit
 import tempfile
 from batoolset.tools.logger import TA_logger  # logging
 from pyfigures.version import __VERSION__,__EMAIL__,__AUTHOR__, __URL__, __DESCRIPTION__, __NAME__, __SHORT__NAME__
-
-# DEBUG = False
-DEBUG = True # keep it like this because otherwise this redirects output --> in fact I need to edit my code to avoid redirections !!!
+from pyfigures import temp_folders as _temp_folders
 
 logger = TA_logger()
 
@@ -1003,7 +998,7 @@ class EZFIG_GUI(QMainWindow):
         self._update_window_title()
 
         # this is the default paint window of TA
-        self.paint = scrollable_EZFIG(show_drawing_commands=False, add_status_bar=False)  # these two things eat up a lot of space and makes it not necessarily nice
+        self.paint = scrollable_EZFIG(add_status_bar=False)  # these two things eat up a lot of space and makes it not necessarily nice
         self.paint.EZFIG_panel.selectionChanged.connect(self.selectionUpdated)
         self.paint.EZFIG_panel.informative_message_required.connect(self.show_popup)
         self.paint.EZFIG_panel.undo_redo_save_required.connect(self.save_state)
@@ -1028,34 +1023,6 @@ class EZFIG_GUI(QMainWindow):
         _image2d.label_text_style_source = lambda: (_style() or (lambda: None))()
 
         self.list = []  # now this is the currently dragged object
-
-        # can maybe ask the nb of threads to use here too
-        self.logger_console = QTextBrowser(self)
-        self.logger_console.setReadOnly(True)
-        self.logger_console.textCursor().movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, 1)
-        self.logger_console.setHtml('<html>')
-        self.logger_console.ensureCursorVisible()
-        self.logger_console.document().setMaximumBlockCount(1000)  # limits to a 1000 entrees
-
-        if not DEBUG:
-            try:
-                XStream.stdout().messageWritten.connect(self.set_html_black)
-                XStream.stderr().messageWritten.connect(self.set_html_red)
-                self.handler = QtHandler()
-                self.handler.setFormatter(logging.Formatter(TA_logger.default_format))
-                # change default handler for logging
-                TA_logger.setHandler(self.handler)
-            except Exception:
-                traceback.print_exc()
-
-        self.groupBox_logging = QGroupBox('Log')
-        self.groupBox_logging.setToolTip("Shows current status.")
-        self.groupBox_logging.setMinimumWidth(250)
-        self.groupBox_logging.setEnabled(True)
-        # groupBox layout
-        self.groupBox_pretrain_layout = QGridLayout()
-        self.groupBox_pretrain_layout.addWidget(self.logger_console, 0, 0)
-        self.groupBox_logging.setLayout(self.groupBox_pretrain_layout)
 
         self.setCentralWidget(self.paint)
         statusBar = self.statusBar()  # sets an empty status bar --> then can add messages in it
@@ -2211,7 +2178,7 @@ class EZFIG_GUI(QMainWindow):
             self.paint.EZFIG_panel.update()
             self.paint.EZFIG_panel.undo_redo_save_required.emit()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
     def _set_page_background(self, color):
         """Apply a figure background (0xRRGGBB or None) to the canvas and show
@@ -3113,7 +3080,7 @@ class EZFIG_GUI(QMainWindow):
             try:
                 top_parent.update()
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             self.update_size_of_object(top_parent)
             # set_to_width(top_parent, top_parent.size)
 
@@ -4036,7 +4003,7 @@ class EZFIG_GUI(QMainWindow):
             try:
                 self.statusBar().showMessage('Could not save undo checkpoint (see log).')
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             return None
 
         # print('save state called', self.undo_stack)
@@ -4289,15 +4256,15 @@ class EZFIG_GUI(QMainWindow):
         try:
             self._cancel_lazy_loading()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         try:
             self._stop_all_img_loaders()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         try:
             self.temp_dir.cleanup()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         if getattr(self, '_guide_mailbox', None) is not None:
             try:
                 self._guide_mailbox.close()
@@ -4319,7 +4286,7 @@ class EZFIG_GUI(QMainWindow):
             self._cleanup_qc_temp_dirs()
             self._discard_sidecar_stash()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
         event.accept()
         # NB: do NOT os._exit here. Force-terminating on window close breaks
@@ -4351,7 +4318,7 @@ class EZFIG_GUI(QMainWindow):
                     QApplication.restoreOverrideCursor()
                     self.omero_login(e.base)
                 except Exception:
-                    pass                  # unreachable server etc.: reported when the image loads
+                    logger.debug('ignored', exc_info=True)                  # unreachable server etc.: reported when the image loads
 
     def _start_pyf_loader(self, pyf_list, only_pyf_drop=False, append=True, reset_undo=False,
                           drop_opens=None):
@@ -4587,7 +4554,7 @@ class EZFIG_GUI(QMainWindow):
                             (abs(new_w - old_w) > 0.5 or abs(new_h - old_h) > 0.5)):
                         self._lazy_size_drift = True
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
             self._schedule_lazy_refresh()
 
         def _on_finished():
@@ -4655,7 +4622,7 @@ class EZFIG_GUI(QMainWindow):
             if done < n_total:
                 self.statusBar().showMessage(f'Loading {done}/{n_total} image(s)...')
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         self.paint.EZFIG_panel.update()
 
     def _reflow_after_lazy_load(self):
@@ -4784,11 +4751,11 @@ class EZFIG_GUI(QMainWindow):
         try:
             self.pbar.hide()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         try:
             self.statusBar().clearMessage()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
     def _stop_all_img_loaders(self, timeout_ms=30000):
         """Stop every background loader thread (.pyf parsing and image reads) and
@@ -5091,7 +5058,7 @@ class EZFIG_GUI(QMainWindow):
                             except Exception:
                                 # traceback.print_exc()
                                 # print('not same size error, in theory I should remove all the extra texts of not plot them maybe -−> think of that --> cna I set width and height to None ???')
-                                pass  # no big deal the guys can delete them if they don't need them anymore
+                                logger.debug('ignored', exc_info=True)  # no big deal the guys can delete them if they don't need them anymore
 
                         if isinstance(cur_sel, Group):
                             try:
@@ -5113,7 +5080,7 @@ class EZFIG_GUI(QMainWindow):
                                     elm_dest = group_to_fit_to[iii]
                                     print('final size src', elm_dest.getRect(), elm_dest.getRect(all=True))
                                 except Exception:
-                                    pass  # no big deal if fails --> it is just because things are out of bounds
+                                    logger.debug('ignored', exc_info=True)  # no big deal if fails --> it is just because things are out of bounds
                     except Exception:
                         traceback.print_exc()
                         print('error in sizing the label text row')
@@ -5286,12 +5253,6 @@ class EZFIG_GUI(QMainWindow):
                 self.paint.EZFIG_panel.shapes_to_draw.append(group)
                 self.paint.EZFIG_panel.update()  # this is required to show the update
 
-    def raise_exception(self):
-        try:
-            raise Exception('NOT IMPLEMENTED YET −−> TODO')
-        except Exception:
-            traceback.print_exc()
-
     def row_or_col_context_menu(self, menu=None):
         if menu is None:
             self.paint.EZFIG_panel.contextMenu = QMenu(self)
@@ -5329,27 +5290,6 @@ class EZFIG_GUI(QMainWindow):
         vbox.addWidget(self.add_to_col)
 
         self.row_or_col_assembly.setLayout(vbox)
-
-    def set_html_red(self, text):
-        # quick n dirty log coloring --> improve when I have time
-        textCursor = self.logger_console.textCursor()
-        textCursor.movePosition(QTextCursor.End)
-        self.logger_console.setTextCursor(textCursor)
-        format = QTextCharFormat()
-        format.setForeground(QColor(255, 0, 0))  # red
-        self.logger_console.setCurrentCharFormat(format)
-        self.logger_console.insertPlainText(text)
-        self.logger_console.verticalScrollBar().setValue(self.logger_console.verticalScrollBar().maximum())
-
-    def set_html_black(self, text):
-        # quick n dirty log coloring --> improve when I have time
-        textCursor = self.logger_console.textCursor()
-        textCursor.movePosition(QTextCursor.End)
-        self.logger_console.setTextCursor(textCursor)
-        format = QTextCharFormat()
-        format.setForeground(QColor(0, 0, 0))  # black
-        self.logger_console.setCurrentCharFormat(format)
-        self.logger_console.insertPlainText(text)
 
     def _save_state_to_file(self, file, popup=None):
         ensure = getattr(self.paint.EZFIG_panel, 'ensure_layout', None)
@@ -7266,7 +7206,7 @@ class EZFIG_GUI(QMainWindow):
         stash = getattr(self, '_sidecar_stash_dir', None)
         if not stash or not os.path.isdir(stash):
             import tempfile
-            stash = tempfile.mkdtemp(prefix='pyf_sidecars_')
+            stash = _temp_folders.make('pyf_sidecars_')
             self._sidecar_stash_dir = stash
         return os.path.join(stash, 'unsaved')
 
@@ -7303,7 +7243,7 @@ class EZFIG_GUI(QMainWindow):
         an MCP tool. Temp folders are removed by _cleanup_qc_temp_dirs()."""
         import tempfile
         self._cleanup_qc_temp_dirs()
-        d = tempfile.mkdtemp(prefix='pyf_qc_')
+        d = _temp_folders.make('pyf_qc_')
         self._qc_temp_dirs = getattr(self, '_qc_temp_dirs', []) + [d]
         p = os.path.join(d, 'current.pyf')
         self._save_state_to_file(p)
@@ -7495,7 +7435,7 @@ class EZFIG_GUI(QMainWindow):
                 R.load_steps(path)
             return True
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         try:          # a zip of procedures (one per past chat)
             return path.lower().endswith('.zip') and bool(R.procedures_in_zip(path))
         except Exception:
@@ -8029,7 +7969,7 @@ class EZFIG_GUI(QMainWindow):
                 cur_title = d.get('title') or ''
                 cur_caption = d.get('caption') or ''
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         # formatted (bold, italics…) in the poster's rich-text editor: it was
         # two plain text boxes
         from pyfigures.gui.caption_dialog import CaptionDialog
@@ -8128,7 +8068,7 @@ class EZFIG_GUI(QMainWindow):
         from qtpy.QtGui import QPixmap, QImage
         from qtpy.QtWidgets import QLabel
 
-        tmp = os.path.join(tempfile.mkdtemp(prefix='pyf_cvd_'), 'fig.png')
+        tmp = os.path.join(_temp_folders.make('pyf_cvd_'), 'fig.png')
         old_get_dpi = panel.get_dpi
         panel.get_dpi = (lambda _d=150: _d)     # avoid the interactive DPI dialog
         try:
@@ -8174,7 +8114,7 @@ class EZFIG_GUI(QMainWindow):
             bind_figure(pyf_path if isinstance(pyf_path, str) and pyf_path.lower().endswith('.pyf')
                         and os.path.isfile(pyf_path) else None)
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
     def _restore_lettering(self, gui_params=None):
         """After opening a figure: its own lettering (first letter and on/off),
@@ -8372,7 +8312,7 @@ class EZFIG_GUI(QMainWindow):
             self.main_space_spinner.setValue(value)
             self.main_space_spinner.blockSignals(False)
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
     def force_update_store(self):
         # print('STORE CONTENT NEEDS BE UPDATED -> ACTION REQUIRED')
@@ -8808,7 +8748,7 @@ class EZFIG_GUI(QMainWindow):
         try:
             p = self._save_current_to_temp_pyf()  # carries caption/stats sidecars
             # kept (not a QC temp dir): the browser tab still shows this file
-            out_html = os.path.join(tempfile.mkdtemp(prefix='pyf_diff_'), 'diff.html')
+            out_html = os.path.join(_temp_folders.make('pyf_diff_'), 'diff.html')
             self.statusBar().showMessage('Building version diff, please wait...')
             QApplication.setOverrideCursor(Qt.WaitCursor)
             # the picked file is treated as the OLD version, current as the NEW
@@ -9129,113 +9069,6 @@ class EZFIG_GUI(QMainWindow):
     # def process_finished(self):
     #     self._please_wait_dialog.hide()
 
-    def tst_function(self):
-        #
-        # if True:
-        #     self.paint.EZFIG_panel.set_space()
-        #     return
-
-        # if True:
-        #     self.paint.EZFIG_panel.set_luts()
-
-        # if True:
-        #     pzfconfig.path_to_last_consolidated_file = random.random()
-        #     print('last consolidated path', pzfconfig.path_to_last_consolidated_file)
-        #     return
-
-        # do a split of the image by dimensions
-        # --> read the first dimension (I could also use that for series)
-
-
-        # self.force_update_store()
-
-
-
-
-        # self.slow_process()
-
-        # self._please_wait_dialog.hide()
-
-
-
-
-        # Create a QEventLoop
-        # Example custom function to run
-
-
-        # self.worker = Worker(self.slow_process)
-        # worker = Worker(self.slow_process)
-        # self._thread = QThread()
-        # self.worker.moveToThread(self._thread)
-        #
-        # self._thread.started.connect(self.worker.run)
-        # self.worker.result_ready.connect(self.update_gui)
-        # # self.worker.finished.connect(self._please_wait_dialog.hide)
-        # # self.worker.finished.connect(self._thread.quit)
-        # # self.worker.finished.connect(self.worker.deleteLater)
-        # # self._thread.finished.connect(self._thread.deleteLater)
-        # self.worker.finished.connect(self.process_finished)
-
-        # Connect signals
-        # self._thread.started.connect(self.worker.run)
-        # self.worker.result_ready.connect(self.update_gui)
-        # self.worker.finished.connect(self.process_finished)
-        # self.worker.finished.connect(self._thread.quit)
-        # self._thread.finished.connect(self._thread.deleteLater)
-
-        # Connect signals
-        # self._thread.started.connect(self.worker.run)
-        # self.worker.result_ready.connect(self.update_gui)
-        # self.worker.finished.connect(self.process_finished)
-        # self.worker.finished.connect(self._thread.quit)
-        #
-        # # Ensure thread is deleted after it has fully finished
-        # self._thread.finished.connect(self.cleanup_thread)
-        #
-        # self._thread.start()
-        # worker.signals.result.connect(self.update_gui)
-        # worker.signals.finished.connect(self.process_finished)
-        #
-        # self.threadpool.start(worker)
-
-
-        # print('Current thread:', QThread.currentThread())
-
-        if False:
-            # get all images and get the max nb of channels of all images and then ask for channels
-            self.paint.EZFIG_panel.reorganize_as_panel()
-            pass
-
-        self._debug_check_of_shapes()
-
-        if False:  # this should not be useful again -−> so maybe I can remove that at some point
-            # manual correction of translation error until autoreg is up and running
-            main = ExtraTranslationWidget()
-
-            custom_dialog = CustomDialog(title="manual_correction",
-                                         message=None,
-                                         # main_widget=main, options=['Ok', 'Cancel'], parent=self)
-                                         main_widget=main, options=['Ok', 'Cancel'], parent=self, auto_adjust=True)
-
-            if custom_dialog.exec_() == QDialog.Accepted:
-                # self.serializable_font = main.get_serializable_font()
-                # self.paint.EZFIG_panel.update()
-                # self.save_state(show_popup=True)
-                # self.paint.EZFIG_panel.shapes_to_draw[0].content[0].extra_user_translation = main.get_translation()
-                try:
-                    scale = self.paint.EZFIG_panel.selected_shape.scale
-                    translation = main.get_translation()
-                    self.paint.EZFIG_panel.selected_shape.extra_user_translation = (
-                    translation[0] * scale, translation[1] * scale)  # le pb est que ce truc depend de la scale
-                except Exception:
-                    traceback.print_exc()
-
-                self.paint.EZFIG_panel.update()
-            return
-
-        if False:
-            self.save_and_consolidate()
-
             # that should be done
 
             # now I need to clone all and then change names in all the clones and set this as the new image
@@ -9256,17 +9089,17 @@ class EZFIG_GUI(QMainWindow):
             try:
                 print('size',self.paint.EZFIG_panel.selected_shape.get_raw_size())
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             try:
                 print('getRect', self.paint.EZFIG_panel.selected_shape.getRect())
                 print('getRect scale=True', self.paint.EZFIG_panel.selected_shape.getRect(scale=True))
                 print('getRect all=True', self.paint.EZFIG_panel.selected_shape.getRect(all=True))
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             try:
                 print('shape size', self.paint.EZFIG_panel.selected_shape.size)
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
         else:
             for shape in self.paint.EZFIG_panel.shapes_to_draw:
                 print('sel shape', shape)
@@ -9276,15 +9109,15 @@ class EZFIG_GUI(QMainWindow):
                     print('getRect scale=True', shape.getRect(scale=True))
                     print('getRect all=True', shape.getRect(all=True))
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
                 try:
                     print('shape size', shape.size)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
         try:
             print('ImageCentralStore.keys()', ImageCentralStore.keys())
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
     def save_pyfigures(self, file='auto'):
         # print('SAVING AS PZF CALLED')
@@ -9511,7 +9344,7 @@ class EZFIG_GUI(QMainWindow):
                             cap = stored_cap
                             cap_title = d.get('title') or None
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
         self.statusBar().showMessage('Exporting PDF + LaTeX, please wait...')
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -9815,7 +9648,7 @@ if __name__ == '__main__':
         from pyfigures.gui.portable_fonts import register_portable_fonts
         register_portable_fonts(app)
     except Exception:
-        pass
+        logger.debug('ignored', exc_info=True)
     w = EZFIG_GUI()
     demo = True
     if False:
@@ -9844,6 +9677,7 @@ if __name__ == '__main__':
         print(img.shape)
     if demo:
         # w.paint.EZFIG_panel.shapes_to_draw = tst_stacks_n_sizes()
+        from pyfigures.gui.keep_tst_images_for_pzf import channel_n_lut_test
         w.paint.EZFIG_panel.shapes_to_draw = channel_n_lut_test()
         # w.paint.EZFIG_panel.shapes_to_draw = mega_image_tst()
         # w.paint.EZFIG_panel.shapes_to_draw = tst_scale_bar()

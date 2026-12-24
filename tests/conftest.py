@@ -68,6 +68,10 @@ def _isolate_chat_sidecar():
 
 _SIDECAR_FOLDER = _isolate_chat_sidecar()
 
+# old temporary folders and recovery copies are removed when PyFigures or its MCP server
+# starts: never those of the person running the tests
+os.environ["PYFIGURES_NO_CLEANUP"] = "1"
+
 
 # A test that hangs inside native code (a Qt modal loop, a JVM call) holding the GIL
 # stops pytest-timeout too: twice a CI job then sat silent until GitHub cancelled it
@@ -171,6 +175,13 @@ def pytest_unconfigure(config):
         _orderly_qt_shutdown()
     finally:
         import sys
+        # os._exit runs no atexit handler: this run's own temporary folders go here
+        # (thousands of them were left in %TEMP%)
+        temp_folders = sys.modules.get("pyfigures.temp_folders")
+        if temp_folders is not None:
+            temp_folders.remove_made()
+        for folder in (_SETTINGS_FOLDER, _SIDECAR_FOLDER, os.path.dirname(os.environ["PYFIGURES_TRUSTED_RECIPES"])):
+            shutil.rmtree(folder, ignore_errors=True)
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(int(status))
@@ -306,6 +317,16 @@ def fresh_script_trust():
     script_trust.forget_all()
 
 
+_SETTINGS_FOLDER = tempfile.mkdtemp(prefix="pyfigures_test_prefs_")
+
+
+def isolated_settings(org, app):
+    """QSettings(org, app) in a file of this test process: one registry key was shared by
+    every process, so two test runs at once changed each other's settings."""
+    from qtpy.QtCore import QSettings
+    return QSettings(os.path.join(_SETTINGS_FOLDER, f"{org}_{app}.ini"), QSettings.Format.IniFormat)
+
+
 @pytest.fixture(autouse=True)
 def web_chat_terms_accepted(monkeypatch):
     """The web chat asks once for its terms (a modal dialog): tests accept
@@ -317,7 +338,7 @@ def web_chat_terms_accepted(monkeypatch):
     except Exception:
         yield
         return
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     monkeypatch.setattr(wcp, "ask_user", lambda *a, **k: True)
     try:                                   # the chat sidebar's own terms (first message)
         from qtpy_ai_sidecar import terms
@@ -325,7 +346,7 @@ def web_chat_terms_accepted(monkeypatch):
     except Exception:
         pass
     yield
-    QSettings("PyFigures-tests", "web_chat").clear()
+    isolated_settings("PyFigures", "web_chat").clear()
 
 
 @pytest.fixture(autouse=True)

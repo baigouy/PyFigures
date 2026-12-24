@@ -290,7 +290,7 @@ class VectorialDrawPane2(QWidget):
         try:
             inset._sync_display_from_parent(self.background)
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         # drawn with its parent (for the border), which sizes it as a fraction of the
         # parent's width: the fraction giving the figure's width here
         fraction = inset.fraction_of_parent_image_width_if_image_is_inset
@@ -477,7 +477,7 @@ class VectorialDrawPane2(QWidget):
                 if fs:
                     font_pt = fs
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             half_w = 0.25 * font_pt * max(1, len(text.strip()))
             x1 = min(p1.x(), p2.x())
             x2 = max(p1.x(), p2.x())
@@ -1241,7 +1241,7 @@ class VectorialDrawPane2(QWidget):
                 try:
                     clone_of_text = clone_object(scale_bar.legend)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
                 bar_size = scale_bar.bar_width_in_units
                 bar_placement = scale_bar.placement
 
@@ -1293,7 +1293,7 @@ class VectorialDrawPane2(QWidget):
                     try:
                         color = editor.get_color().rgb()
                     except Exception:
-                        pass
+                        logger.debug('ignored', exc_info=True)
                     fraction = editor.get_percentage()
                     border_size = editor.get_border_size()
                     self.selected_shape[0].border_size = border_size
@@ -2591,7 +2591,7 @@ class MainWindow(QWidget):
             try:
                 select_in_combobox(self.min_max_combo_box, self.qt_viewer.background.normalization['range'])
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             # self.max_combo_box.setCurrentIndex(0)
             # try:
             #     select_in_combobox(self.max_combo_box, self.qt_viewer.background.normalization['max'])
@@ -2699,7 +2699,7 @@ class MainWindow(QWidget):
                 b.setIcon(get_icon(icon))
                 b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             except Exception:
-                pass                  # no icon font: the text alone
+                logger.debug('ignored', exc_info=True)                  # no icon font: the text alone
             b.setToolTip(tip)
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(lambda _checked=False, slot=slot: slot())
@@ -2887,7 +2887,7 @@ class MainWindow(QWidget):
                             dimslider.setValue(self.qt_viewer.background.dimensions['values'][ddd])
                     except Exception:
                         # traceback.print_exc()
-                        pass # just if dim mismatch is there --> no big deal
+                        logger.debug('ignored', exc_info=True) # just if dim mismatch is there --> no big deal
 
 
                 dimslider.valueChanged.connect(self.slider_dimension_value_changed_delayed)
@@ -3796,7 +3796,7 @@ class MainWindow(QWidget):
         try:
             del self.text_edit_watcher
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
 
         content_widget2 = QWidget()
         texts_layout = QVBoxLayout(content_widget2)
@@ -3845,20 +3845,6 @@ class MainWindow(QWidget):
             event.accept()
         else:
             event.ignore()
-
-    def test_function(self):
-        # print('test function activated -−> action required')
-
-
-        # self.qt_viewer.rotate_n_crop_polygon = get_shape_after_rotation_and_crop(self.qt_viewer.background.getRect(raw=True),
-        #                                                                          self.rotate_image_spinbox.value(),
-        #                                                                          self.crop_left_spinbox.value(),
-        #                                                                          self.crop_right_spinbox.value(),
-        #                                                                          self.crop_top_spinbox.value(),
-        #                                                                          self.crop_bottom_spinbox.value())
-        # self.qt_viewer.update()
-        # self.compute_rotation_n_crop_polygon()
-        pass
 
     @staticmethod
     def _crop_border_lines(rect, angle, crop_left, crop_right, crop_top, crop_bottom):
@@ -4094,7 +4080,7 @@ if __name__ == '__main__':
     try:
         print('starting', svg_file2.img.shape) # target −> 'dhwc'
     except Exception:
-        pass # svg image no big deal
+        logger.debug('ignored', exc_info=True) # svg image no big deal
 
     # try with a user generated numpy array
 

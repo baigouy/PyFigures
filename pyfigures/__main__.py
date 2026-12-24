@@ -1,11 +1,38 @@
 # all seems now ok and working well maybe do advanced tests so that I can do this even better
 
+import os
+import sys
+
+def _remove_temp_folders():
+    """os._exit skips every exit handler: this run's temporary folders go first."""
+    done = sys.modules.get("pyfigures.temp_folders")
+    if done is not None:
+        done.remove_made()
+
+
+if __name__ == '__main__':
+    # before the figure editor is imported: an MCP client waits for the server to answer
+    if '--live-mcp' in sys.argv:
+        # the chat sidebar's MCP server in the standalone apps, where
+        # `python -m pyfigures.assistant.live_mcp` has no python to run
+        from pyfigures.assistant.live_mcp import main as run_live_mcp
+        run_live_mcp()
+        sys.stdout.flush()
+        _remove_temp_folders()
+        os._exit(0)
+    if '--mcp-server' in sys.argv:
+        # the saved-file MCP server in the standalone apps (what clients registered in
+        # Tools > MCP server… start); `-m pyfigures.mcp_server` would open a window there
+        from pyfigures.mcp_server import main as run_mcp_server
+        run_mcp_server(sys.argv[sys.argv.index('--mcp-server') + 1:])
+        sys.stdout.flush()
+        _remove_temp_folders()
+        os._exit(0)
+
 from batoolset.settings.global_settings import set_UI
 set_UI()
 from qtpy.QtWidgets import QApplication, QMessageBox, QProgressDialog
-import sys
 from pyfigures.gui.pfgui import EZFIG_GUI
-import os
 # os.environ['QT_FONT_DPI'] = '144'
 # os.environ['QT_LOGGING_RULES'] = 'qt.qpa.wayland*=false' # --> silences wayland bugs but still crashes
 
@@ -42,6 +69,9 @@ def run_pyfigures():
 
     from pyfigures.gui.theme import apply_theme, load_saved_theme
     apply_theme(load_saved_theme())
+
+    from pyfigures.temp_folders import clean_old_in_background
+    clean_old_in_background()          # what crashed or killed runs left behind
 
     if False:
         # just a trick to override the default cursor...
@@ -320,6 +350,7 @@ def run_pyfigures():
     # Force-terminate: the ImageJ/JVM background threads are non-daemon and would
     # otherwise keep the interpreter alive after the window closes. closeEvent has
     # already run its cleanup by this point.
+    _remove_temp_folders()
     os._exit(exit_code)
 
 
@@ -358,20 +389,6 @@ def requested_tool(argv, executable):
 
 
 if __name__ == '__main__':
-    if '--live-mcp' in sys.argv:
-        # the chat sidebar's MCP server in the standalone apps, where
-        # `python -m pyfigures.assistant.live_mcp` has no python to run
-        from pyfigures.assistant.live_mcp import main as run_live_mcp
-        run_live_mcp()
-        sys.stdout.flush()
-        os._exit(0)
-    if '--mcp-server' in sys.argv:
-        # the saved-file MCP server in the standalone apps (what clients registered in
-        # Tools > MCP server… start); `-m pyfigures.mcp_server` would open a window there
-        from pyfigures.mcp_server import main as run_mcp_server
-        run_mcp_server(sys.argv[sys.argv.index('--mcp-server') + 1:])
-        sys.stdout.flush()
-        os._exit(0)
     if '--chat-video' in sys.argv:
         # Tools > Make a demo video from a chat… in the standalone apps (no python
         # to run `python -m pyfigures.assistant.chat_video`)
@@ -379,6 +396,7 @@ if __name__ == '__main__':
         rest = sys.argv[sys.argv.index('--chat-video') + 1:]
         code = chat_video(rest)
         sys.stdout.flush()
+        _remove_temp_folders()
         os._exit(code)
     if '--self-test' in sys.argv:
         # build check: PyFigures --self-test report.json (see pyfigures/self_test.py)
@@ -386,6 +404,7 @@ if __name__ == '__main__':
         args = sys.argv[sys.argv.index('--self-test') + 1:]
         code = run_self_test(args[0] if args else 'pyfigures_self_test.json')
         sys.stdout.flush()
+        _remove_temp_folders()
         os._exit(code)
     from pyfigures.assistant.web_chat import is_web_chat_app
     if (getattr(sys, 'frozen', False) and is_web_chat_app(sys.executable)

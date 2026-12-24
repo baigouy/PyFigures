@@ -24,6 +24,7 @@ import os
 import zipfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from pyfigures import temp_folders as _temp_folders
 
 PROCEDURE_VERSION = 1
 DISPATCHER = 'use_pyfigures_tool'
@@ -185,7 +186,7 @@ def procedures_in_zip(path) -> list[Path]:
         names = sorted(n for n in z.namelist() if n.lower().endswith('.json') and not n.endswith('/'))
         if not names:
             return []
-        folder = Path(tempfile.mkdtemp(prefix='pyfigures_procedures_'))
+        folder = Path(_temp_folders.make('pyfigures_procedures_'))
         out = []
         for n in names:
             target = folder / Path(n).name           # flat: no path from the zip is trusted
@@ -300,7 +301,7 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
     # a runtime folder of its own: a PyFigures window sharing its figure with the chat
     # (same user folder) would refuse a second shared window
     saved_runtime = os.environ.get('PYFIGURES_LIVE_RUNTIME')
-    runtime = tempfile.mkdtemp(prefix='pyfigures_procedure_')
+    runtime = _temp_folders.make('pyfigures_procedure_')
     os.environ['PYFIGURES_LIVE_RUNTIME'] = runtime
     path = Path(pyf_path)
     done, failed, saved = 0, [], False

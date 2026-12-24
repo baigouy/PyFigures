@@ -17,6 +17,8 @@ import os
 
 import pytest
 
+from conftest import isolated_settings
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_API", "pyqt6")
 
@@ -206,7 +208,7 @@ def test_operations_that_write_files_are_told_apart():
 def test_a_block_seen_in_an_old_conversation_is_found_in_a_new_one(qapp, gui, runtime, tmp_path, monkeypatch):  # noqa: F811
     import pyfigures.gui.web_chat_panel as wcp
     from qtpy.QtCore import QSettings
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     monkeypatch.setattr(wcp.QDesktopServices, "openUrl", lambda *a: True)
     g = gui(shareable=True)
     g.reload_state(_figure(tmp_path), append=False)
@@ -232,7 +234,7 @@ def test_stop_while_operations_run_still_reports_them(qapp, gui, runtime, tmp_pa
     import pyfigures.gui.web_chat_panel as wcp
     from pyfigures.assistant import web_chat
     from qtpy.QtCore import QSettings
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     monkeypatch.setattr(wcp.QDesktopServices, "openUrl", lambda *a: True)
     g = gui(shareable=True)
     g.reload_state(_figure(tmp_path), append=False)
@@ -259,7 +261,7 @@ def test_automatic_mode_asks_before_writing_files_and_only_opens_web_addresses(q
                                                                                monkeypatch):
     import pyfigures.gui.web_chat_panel as wcp
     from qtpy.QtCore import QSettings
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     opened = []
     monkeypatch.setattr(wcp.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
     g = gui(shareable=True)
@@ -288,7 +290,7 @@ def test_a_new_conversation_started_on_the_page_gets_the_instructions_again(qapp
     import pyfigures.gui.web_chat_panel as wcp
     from pyfigures.assistant import web_chat
     from qtpy.QtCore import QSettings
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     monkeypatch.setattr(wcp.QDesktopServices, "openUrl", lambda *a: True)
     g = gui(shareable=True)
     panel = g.open_web_chat(use_web=False).widget()
@@ -315,7 +317,7 @@ def test_the_missing_web_engine_advice_fits_the_install(monkeypatch):
 def test_the_web_chat_log_starts_again_when_large(qapp, gui, runtime, tmp_path, monkeypatch):  # noqa: F811
     import pyfigures.gui.web_chat_panel as wcp
     from qtpy.QtCore import QSettings
-    monkeypatch.setattr(wcp, "QSettings", lambda org, app: QSettings(org + "-tests", app))
+    monkeypatch.setattr(wcp, "QSettings", isolated_settings)
     monkeypatch.setattr(wcp.QDesktopServices, "openUrl", lambda *a: True)
     monkeypatch.setattr(wcp, "MAX_LOG_BYTES", 200)
     g = gui(shareable=True)

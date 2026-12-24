@@ -13,6 +13,7 @@ from mcp.types import ToolAnnotations
 
 from .app import mcp
 from .. import image_search as S
+from pyfigures import temp_folders as _temp_folders
 
 INDEX_TIME_BUDGET_S = 100      # one call stays well under the chat's 180 s tool timeout
 
@@ -65,6 +66,6 @@ def search_images(query: str, folder: str, limit: int = 8, show: bool = True) ->
                          ensure_ascii=False, indent=1)
     if not (show and results):
         return listing
-    out = os.path.join(tempfile.mkdtemp(prefix="pyf_image_search_"), "matches.png")
+    out = os.path.join(_temp_folders.make("pyf_image_search_"), "matches.png")
     S.contact_sheet(results, out)
     return [listing, Image(path=out)]

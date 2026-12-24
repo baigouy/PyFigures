@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize, Signal, QObject, QEvent
 from qtpy.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath
 from pyfigures.gui.theme import themed  # interface colours from batoolset.theme
+from pyfigures import temp_folders as _temp_folders
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -1312,7 +1313,7 @@ def _demo_dir():
     import os
     import tempfile
     if _DEMO_DIR[0] is None or not os.path.isdir(_DEMO_DIR[0]):
-        _DEMO_DIR[0] = tempfile.mkdtemp(prefix='pyfigures_tutorial_')
+        _DEMO_DIR[0] = _temp_folders.make('pyfigures_tutorial_')
     return _DEMO_DIR[0]
 
 

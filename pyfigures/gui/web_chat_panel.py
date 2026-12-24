@@ -502,7 +502,7 @@ class WebChatPanel(QFrame):
             if send:
                 self.say(f'{what} sent; waiting for the answer…')
                 # a pasted picture is uploaded first: Send is off meanwhile
-                QTimer.singleShot(2500 if pasted else 250, lambda: self.press_send(text))
+                self._later(2500 if pasted else 250, lambda: self.press_send(text))
             else:
                 self.say(f'{what} is in the chat box' + (' with the preview' if pasted else '')
                          + ': press Send on the page.')
@@ -520,6 +520,18 @@ class WebChatPanel(QFrame):
         self.view.page().triggerAction(action)
         return True
 
+    @staticmethod
+    def _later(ms, fn):
+        """fn() in *ms*, unless the panel was closed meanwhile (its page view is deleted:
+        closing just after a send raised in the event loop)."""
+        def run():
+            try:
+                fn()
+            except RuntimeError as e:
+                if "deleted" not in str(e):
+                    raise
+        QTimer.singleShot(ms, run)
+
     def press_send(self, text, tries=SEND_TRIES):
         """A real Enter in the page's box (what sends on most chat sites);
         when the text is still there a moment later, its send button (looked
@@ -535,11 +547,11 @@ class WebChatPanel(QFrame):
                 if how != 'no button':
                     return
                 if left > 1:
-                    QTimer.singleShot(1500, lambda: check(left - 1))
+                    self._later(1500, lambda: check(left - 1))
                 else:
                     self.say('Could not press Send on this page: press it yourself.')
             self.view.page().runJavaScript(_SEND_BUTTON_JS % json.dumps(start), 0, clicked)
-        QTimer.singleShot(1500, lambda: check(tries))
+        self._later(1500, lambda: check(tries))
 
     # ---- reading answers --------------------------------------------------------
     def on_chat_site(self):

@@ -542,7 +542,7 @@ class MyWidget(QWidget):
                 centre = button.mapToGlobal(QPoint(button.width() // 2, 0))
                 self._chat_arrow_x = self.mapFromGlobal(centre).x()
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         try:
             main_win = self.window()
             if hasattr(main_win, 'menuBar') and main_win.menuBar is not None:
@@ -555,7 +555,7 @@ class MyWidget(QWidget):
                     self._help_arrow_x = self.mapFromGlobal(center_global).x()
                     return
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         self._help_arrow_x = max(self.width() - 60, 0)
 
     def showEvent(self, event):
@@ -636,7 +636,7 @@ class MyWidget(QWidget):
                     if not exposed.intersects(shape.getRect(all=True)):
                         continue
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
             shape.draw(painter) # BUG SOMEHOW THIS SETS A CLIP RECT THAT IS NOT RESET AND SO SELECTION AND STUFF ALIKE CANNOT BE PAINTED !!! --> BIG PB --> NEED CLEAN THE CODE --> BUG FIXED IT WAS DUE TO too late painter.save IN IMAGE2D !!!
         self._draw_row_letters(painter)
 
@@ -924,7 +924,7 @@ class MyWidget(QWidget):
                         try:
                             shape.draw_inner_layout_selection(painter=painter)
                         except Exception:
-                            pass
+                            logger.debug('ignored', exc_info=True)
                     # now draw the rect of all other shapes to help the user see where he will dnd stuff --> easier
                     # TODO need implement a draw sel that draws the skeleton of all the images --> can be useful to visualize the drag
                     # this will be the rect of the bounds -−> TODO
@@ -1139,7 +1139,7 @@ class MyWidget(QWidget):
                     # image.fill(qRgba(0, 0, 0, 0))
                     image.fill(QColor.fromRgbF(0, 0, 0, 0))
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             painter = QPainter(image)  # see what happens in case of rounding of pixels
             # start at the figure's own top-left corner, which is not always
             # the default margin (free-canvas figures can start anywhere)
@@ -1496,7 +1496,7 @@ class MyWidget(QWidget):
         try:
             has_col = brush.style() != no_brush
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         if has_col:
             c = brush.color()
             r, g, b = c.redF(), c.greenF(), c.blueF()
@@ -1979,11 +1979,11 @@ class MyWidget(QWidget):
             try:
                 all_encounters_in_shape_below_mouse.remove(self.selected_shape)
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             try:
                 all_encounters_in_shape_below_mouse.remove(top_parent_of_sel)
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             print('offer swapping', self.selected_shape, 'with', all_encounters_in_shape_below_mouse)
             # get just the two and implement it --> see how to implement swap
 
@@ -2838,7 +2838,7 @@ class MyWidget(QWidget):
                 letter = None
         except Exception:
 
-            pass
+            logger.debug('ignored', exc_info=True)
         img.annotations = []
         if letter is not None:
             img.annotations.append(letter)
@@ -3171,11 +3171,11 @@ class MyWidget(QWidget):
                 try:
                     tmp.remove(top_parent_of_sel)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
                 try:
                     tmp.remove(self.selected_shape)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
 
                 # print('content of tmp', tmp, 'vs sel', self.selected_shape)
 
@@ -3423,19 +3423,19 @@ class MyWidget(QWidget):
                     try:
                         self.shapes_to_draw.remove(elm)
                     except Exception:
-                        pass
+                        logger.debug('ignored', exc_info=True)
 
                 for shape in self.shapes_to_draw:
                     for elm in lst:
                         try:
                             shape.remove(elm)
                         except Exception:
-                            pass
+                            logger.debug('ignored', exc_info=True)
                     try:
                         if shape.isEmpty():
                             self.shapes_to_draw.remove(shape)
                     except Exception:
-                        pass
+                        logger.debug('ignored', exc_info=True)
 
             grp = Group(*lst, orientation=orientation)
             if positions:
@@ -3474,12 +3474,12 @@ class MyWidget(QWidget):
                                 shape.remove(elm)
                                 # print('remove successful')
                             except Exception:
-                                pass
+                                logger.debug('ignored', exc_info=True)
             for elm in lst:
                 try:
                     self.shapes_to_draw.remove(elm)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
 
         self.remove_all_empty_groups()
 
@@ -4423,12 +4423,6 @@ class MyWidget(QWidget):
             action = self.contextMenu.exec_(global_pos)
             return action
 
-    def raise_exception(self):
-        try:
-            raise Exception('NOT IMPLEMENTED YET2 −−> TODO')
-        except Exception:
-            traceback.print_exc()
-
     # TODO detect also ctrl + click
     # the other possibility is to use a different shortcut for going inside the object or double  click to further edit it --> would allow to ease selection and then when done the stuff is over
     # or do the same as previously because that works and allows a lot of things to be done
@@ -5038,7 +5032,7 @@ class MyWidget(QWidget):
                     try:
                         top_parent.update()
                     except Exception:
-                        pass
+                        logger.debug('ignored', exc_info=True)
 
                 self.update_text_rows.emit()
                 self.set_current_selection(None)  # now the clone is the selection so I need to update it
@@ -5101,7 +5095,7 @@ class MyWidget(QWidget):
                             print('dims', shp)
                             pass
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
 
     def mousePressEvent(self, event):
         # CURRENTLY IT RESETS THE SELECTION AT THE END OF THE LOOP THAT IS NOT BAD (because if I had no free space I could not get rid of selection which is not good)!!! --> MAYBE KEEP IT LIKE THAT
@@ -5197,7 +5191,7 @@ class MyWidget(QWidget):
                             try:
                                 shapes_below_mouse.remove(self.selected_shape)
                             except Exception:
-                                pass
+                                logger.debug('ignored', exc_info=True)
                             shape = find_first_object_of_type(shapes_below_mouse, type(tmp))
                             # print('in there 2233d')
                         else:
@@ -5267,7 +5261,7 @@ class MyWidget(QWidget):
 
                     self.repaint_selection()
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
 
     # nb shall I get selection based on scale --> probably yes --> TODO implement that
     # def mousePressEvent(self, event):
@@ -5400,7 +5394,7 @@ class MyWidget(QWidget):
                     if elm.isEmpty():
                         self.shapes_to_draw.remove(elm)
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
 
     def delete_selection(self):
         # print('TODO --> IMPLEMENT DELETE SEL') # -−> need update the drawing
@@ -5411,11 +5405,11 @@ class MyWidget(QWidget):
                try:
                    self.shapes_to_draw.remove(self.selected_shape)
                except Exception:
-                   pass
+                   logger.debug('ignored', exc_info=True)
                try:
                    top_parent.remove(self.selected_shape)
                except Exception:
-                   pass
+                   logger.debug('ignored', exc_info=True)
                if top_parent is not None and top_parent!=self.selected_shape:
                    top_parent.update()
                self.remove_all_empty_groups()
@@ -5435,11 +5429,11 @@ class MyWidget(QWidget):
                    try:
                        self.shapes_to_draw.remove(elm)
                    except Exception:
-                       pass
+                       logger.debug('ignored', exc_info=True)
                    try:
                        top_parent.remove(elm)
                    except Exception:
-                       pass
+                       logger.debug('ignored', exc_info=True)
                    # print(top_parent == elm)
                    if top_parent is not None and top_parent != elm:
                        top_parent.update()
@@ -5508,7 +5502,7 @@ class MyWidget(QWidget):
                 try:
                     self.selected_shape.update()
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
                 self.force_update_size_of_parent.emit(self.selected_shape)
                 # self.set_current_selection(None)  # force update of its coords
                 self.set_current_selection(self.selected_shape)  # force update of its coords
@@ -5561,7 +5555,7 @@ class MyWidget(QWidget):
                 try:
                     self.selected_shape.update()
                 except Exception:
-                    pass
+                    logger.debug('ignored', exc_info=True)
                 self.force_update_size_of_parent.emit(self.selected_shape)
                 # self.set_current_selection(None)  # force update of its coords
                 self.set_current_selection(self.selected_shape)  # force update of its coords
@@ -5735,7 +5729,7 @@ class MyWidget(QWidget):
                 if nothing_found:
                     break
         except Exception:
-            pass
+            logger.debug('ignored', exc_info=True)
         if not element_below_point:
             return None
         return element_below_point
@@ -5986,13 +5980,6 @@ class MyWidget(QWidget):
     #     self.update()
     #     self.update_size()
 
-    def raise_exception(self):
-        try:
-            raise Exception('NOT IMPLEMENTED YET −−> TODO')
-        except Exception:
-            traceback.print_exc()
-
-
     def duplicate_sel(self):
         self.duplicate(self.selected_shape)
 
@@ -6136,11 +6123,11 @@ class MyWidget(QWidget):
             try:
                 print('content of top_parent_of_sel', top_parent_of_sel.content)
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             try:
                 print('content of top_parent_of_drop_target', top_parent_of_drop_target.content)
             except Exception:
-                pass
+                logger.debug('ignored', exc_info=True)
             print('#' * 30)
 
         return all_shapes_below, first_encounter_below, drop_target, all_encounters_in_shape_below_mouse, all_encounters_of_sel_shape_below_mouse, top_parent_of_sel, immediate_parent_of_sel, top_parent_of_drop_target

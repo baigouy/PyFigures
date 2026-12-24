@@ -21,6 +21,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from .app import (
     mcp,
 )
+from pyfigures import temp_folders as _temp_folders
 
 # ---------------------------------------------------------------------------
 # poster / collage designer (.pyfposter) — separate tool, separate file format
@@ -742,7 +743,7 @@ def preview_poster(poster_path: str, dpi: int = 100, max_dimension: int = 1400,
     """
     if not os.path.isfile(poster_path):
         raise ValueError(f"no such poster file: {poster_path}")
-    tmp = os.path.join(tempfile.mkdtemp(prefix="poster_preview_"), "preview.png")
+    tmp = os.path.join(_temp_folders.make("poster_preview_"), "preview.png")
     render_args = ["render", poster_path, tmp, "--dpi", str(int(dpi))]
     if page is not None:
         render_args += ["--page", str(page)]

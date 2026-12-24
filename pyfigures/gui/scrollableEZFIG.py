@@ -47,7 +47,7 @@ class ClickableScrollArea(QScrollArea):
 
 class scrollable_EZFIG(QWidget):
 
-    def __init__(self, custom_paint_panel=None, show_drawing_commands=True, add_status_bar=True):
+    def __init__(self, custom_paint_panel=None, add_status_bar=True):
         super().__init__()
         if custom_paint_panel is None:
             self.EZFIG_panel = MyWidget()
@@ -80,8 +80,6 @@ class scrollable_EZFIG(QWidget):
         # self.EZFIG_panel.statusBar = status_bar
         # if False:
         self.add_shortcuts()
-        if show_drawing_commands:
-            self.drawing_commands()
 
 
         # we add a popup to display the success/failure of the commands
@@ -332,56 +330,6 @@ class scrollable_EZFIG(QWidget):
         #     self.EZFIG_panel.scale * size)  # ça marche set ça qui gère la taille --> c'est ce que je veux
         self.EZFIG_panel.update_size()
         self.EZFIG_panel.update()
-
-    def drawing_commands(self):
-        hlayout_of_toolbars = QHBoxLayout()
-        hlayout_of_toolbars.setAlignment(Qt.AlignLeft)
-        self.tb1 = QToolBar()
-        self.tb2 = QToolBar()
-
-        # fa5.save
-        save_action = QAction(get_icon('fa5.save'), 'Save mask', self)
-        save_action.triggered.connect(self.EZFIG_panel.updateBounds)
-        self.tb2.addAction(save_action)
-
-        # maybe reuse that to show skeleton un peu à la illustrator --> easy to find objects lost below others
-        show_hide_mask = QAction(get_icon('fa.bullseye'), 'Show/hide mask (same as pressing "M")', self)
-        # show_hide_mask.triggered.connect(self.EZFIG_panel.m_apply)
-        self.tb2.addAction(show_hide_mask)
-
-        apply_drawing = QAction(get_icon('fa.check'), 'Apply drawing (same as pressing the "Enter" key)',
-                                          self)
-        # apply_drawing.triggered.connect(self.EZFIG_panel.apply)
-        self.tb2.addAction(apply_drawing)
-
-        zoom_plus = QAction(get_icon('ei.zoom-in'), 'Zoom+', self)
-        zoom_plus.triggered.connect(self.zoomIn)
-        self.tb1.addAction(zoom_plus)
-
-        zoom_minus = QAction(get_icon('ei.zoom-out'), 'Zoom-', self)
-        zoom_minus.triggered.connect(self.zoomOut)
-        self.tb1.addAction(zoom_minus)
-
-        zoom_width_or_height = QAction(get_icon('mdi.fit-to-page-outline'),
-                                                 'Alternates between best fit in width and height', self)
-        zoom_width_or_height.triggered.connect(self.fit_to_width_or_height)
-        self.tb1.addAction(zoom_width_or_height)
-
-        zoom_0 = QAction(get_icon('ei.resize-full'), 'Reset zoom', self)
-        zoom_0.triggered.connect(self.zoom_reset)
-        self.tb1.addAction(zoom_0)
-
-        # redundant with TA full screen and not in sync --> disable for now
-        self.fullscreen = QAction(get_icon('mdi.fullscreen'), 'Full screen', self)
-        self.fullscreen.setToolTip('Enter full screen')
-        self.fullscreen.triggered.connect(self.full_screen)
-        self.tb1.addAction(self.fullscreen)
-
-        # self.layout().addWidget(self.tb1)
-        hlayout_of_toolbars.addWidget(self.tb2)
-        hlayout_of_toolbars.addWidget(self.tb1)
-
-        self.layout().addLayout(hlayout_of_toolbars)
 
     def get_selected_channel(self):
         idx = self.channels.currentIndex()

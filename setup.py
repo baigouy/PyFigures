@@ -10,7 +10,7 @@ from pyfigures.version import __VERSION__, __EMAIL__, __AUTHOR__, __DESCRIPTION_
 # # Read requirements.txt
 # requirements = read_requirements(os.path.join(os.path.dirname(__file__), 'requirements.txt'))
 
-with open('README.md', 'r') as fh:
+with open('README.md', encoding='utf-8') as fh:
     long_description = fh.read()
 
 # PYFIGURES_NO_AI=1 builds "pyfigures-noai": the same code without the chat
