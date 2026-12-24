@@ -324,6 +324,9 @@ class PosterCanvas(QWidget):
     # Emitted after every checkpoint push/undo/redo — a window connects this
     # to refresh its Undo/Redo button enabled-state (see can_undo/can_redo).
     undo_redo_changed = Signal()
+    # an undo step could not be recorded (disk full, an unsaved shape): the window says
+    # so; Ctrl+Z silently skipped those edits (review 2026-12-17)
+    undo_record_failed = Signal(str)
 
     def __init__(self, page_width_mm=210.0, page_height_mm=297.0, parent=None):
         super().__init__(parent)
@@ -451,8 +454,11 @@ class PosterCanvas(QWidget):
             del self._undo_stack[self._undo_pos + 1:]
             self._undo_stack.append(path)
             self._undo_pos = len(self._undo_stack) - 1
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.undo_record_failed.emit(f'This change could not be recorded for undo ({e}): '
+                                         'Ctrl+Z will not undo it. Save your work.')
         self.undo_redo_changed.emit()
 
     def _restore_snapshot(self, path):
@@ -1986,8 +1992,12 @@ class PosterCanvas(QWidget):
 
     def save(self, path, filetype=None, title=None, description=None, dpi=None):
         if filetype is None:
-            filetype = str(path).rsplit('.', 1)[-1].lower() if '.' in str(path) else 'png'
+            filetype = (os.path.splitext(str(path))[1].lstrip('.').lower() or 'png')
         filetype = filetype.lower().lstrip('.')
+        # a name without an extension ('poster'): the file gets the format's (QImage
+        # could not write it: "could not write", review 2026-12-17)
+        if not os.path.splitext(str(path))[1]:
+            path = f'{path}.{filetype}'
 
         if filetype == 'pyfposter':
             if len(self.pages) > 1 or self.pages[0].kind != 'single':

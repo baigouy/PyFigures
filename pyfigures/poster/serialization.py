@@ -217,11 +217,26 @@ def save_poster(canvas, path):
     _write_atomic(tree, path)
 
 
+def _check_version(root, path):
+    """A file written by a newer PyFigures is refused, not opened: what this version does
+    not know would be dropped, silently, at the next save (the version was written and
+    never read, review 2026-12-17)."""
+    try:
+        found = int(str(root.get('version', FORMAT_VERSION)).split('.')[0])
+    except ValueError:
+        found = int(FORMAT_VERSION)
+    if found > int(FORMAT_VERSION):
+        raise ValueError(f'{os.path.basename(str(path))} was saved by a newer PyFigures (format '
+                         f'{found}, this one reads up to {FORMAT_VERSION}): update PyFigures to open '
+                         f'it; opening it here would lose what this version does not know')
+
+
 def load_poster(canvas, path):
     tree = ET.parse(path)
     root = tree.getroot()
     if root.tag != ROOT_TAG:
         raise ValueError(f'{path} is not a poster file (expected <{ROOT_TAG}>, found <{root.tag}>)')
+    _check_version(root, path)
 
     canvas.page_width_mm = float(root.get('page_width_mm', canvas.page_width_mm))
     canvas.page_height_mm = float(root.get('page_height_mm', canvas.page_height_mm))
@@ -253,6 +268,7 @@ def load_album(canvas, path):
     if root.tag != ALBUM_ROOT_TAG:
         raise ValueError(f'{path} is not a poster album file '
                          f'(expected <{ALBUM_ROOT_TAG}>, found <{root.tag}>)')
+    _check_version(root, path)
 
     pages = []
     for child in root:

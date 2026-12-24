@@ -9,6 +9,7 @@ from batoolset.settings.global_settings import set_UI
 set_UI()
 
 import json
+import os
 import sys
 
 from qtpy.QtCore import Qt, QSize, QPointF
@@ -189,6 +190,7 @@ class PosterWindow(QMainWindow):
         bar.addAction(self.redo_action)
 
         self.canvas.undo_redo_changed.connect(self._update_undo_redo_buttons)
+        self.canvas.undo_record_failed.connect(lambda msg: self.statusBar().showMessage(msg, 15000))
 
         bar.addSeparator()
 
@@ -774,11 +776,20 @@ class PosterWindow(QMainWindow):
         return self._save_to(path)
 
     def export_poster(self):
-        path, _ = QFileDialog.getSaveFileName(
+        path, chosen = QFileDialog.getSaveFileName(
             self, 'Export current page', '',
             'PNG image (*.png);;JPEG image (*.jpg);;TIFF image (*.tif);;PDF (*.pdf);;SVG (*.svg)')
         if not path:
             return
+        if not os.path.splitext(path)[1]:
+            # no extension typed: the chosen format's; the file dialog asked about
+            # overwriting the bare name only, so ask here
+            path += next((e for e in ('.png', '.jpg', '.tif', '.pdf', '.svg') if e in str(chosen)), '.png')
+            if os.path.exists(path) and QMessageBox.question(
+                    self, 'Replace the file?', f'{path}\n\nalready exists. Replace it?',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
         try:
             self.canvas.save(path)
         except Exception as exc:
