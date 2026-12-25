@@ -26,7 +26,6 @@ Needs network access (PyPI, gnu.org, GitHub); standard library only.
 """
 import hashlib
 import importlib.metadata as md
-import io
 import json
 import os
 import re
@@ -109,25 +108,25 @@ def _get(url, tries=3, timeout=120):
             time.sleep(5 * (i + 1))
 
 
-# Source archives whose own address is gone, taken from an earlier PyFigures release:
-# address -> (that release's archive, the file in it, the SHA-256 pyav-ffmpeg's pkg.py gives)
+# Source archives whose own address is gone, kept in this repository:
+# address -> (the file in packaging/sources, the SHA-256 pyav-ffmpeg's pkg.py gives)
 GONE = {
     # the basswood-io/bwlame repository was removed in December 2026
     "https://github.com/basswood-io/bwlame/archive/refs/tags/v4.1.0.tar.gz": (
-        "https://github.com/baigouy/PyFigures/releases/download/v0.2.33/corresponding-source-ffmpeg.tar",
-        "ffmpeg/v4.1.0.tar.gz", "f07647a8db7cf511cb6a82e69483bc3c1ad87355995a74193801029c368cb45c"),
+        "bwlame-4.1.0.tar.gz", "f07647a8db7cf511cb6a82e69483bc3c1ad87355995a74193801029c368cb45c"),
 }
+KEPT_SOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sources")
 
 
-def _from_earlier_release(url):
-    """The very file *url* gave, or None when no earlier release is known to hold it."""
+def _kept_source(url):
+    """The very file *url* gave, or None when this repository does not keep it."""
     if url not in GONE:
         return None
-    archive, member, sha256 = GONE[url]
-    with tarfile.open(fileobj=io.BytesIO(_get(archive, tries=5))) as tar:
-        data = tar.extractfile(member).read()
+    name, sha256 = GONE[url]
+    with open(os.path.join(KEPT_SOURCES, name), "rb") as f:
+        data = f.read()
     if hashlib.sha256(data).hexdigest() != sha256:
-        raise ValueError(f"{member} of {archive} is not the file {url} gave")
+        raise ValueError(f"packaging/sources/{name} is not the file {url} gave")
     return data
 
 
@@ -370,7 +369,7 @@ def sources(out_dir, manifests):
                 try:
                     # 5 tries: ffmpeg.org resets connections now and then
                     # (v0.2.1's release failed on one)
-                    data = _from_earlier_release(c["source"]) or _get(c["source"], tries=5)
+                    data = _kept_source(c["source"]) or _get(c["source"], tries=5)
                 except Exception as e:
                     failed.append(f"{c['name']}: {c['source']} ({e})")
                     continue

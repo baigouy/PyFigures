@@ -2,3 +2,5 @@
 *.sh text eol=lf
 # the AppImage entry point (a shell script) and its desktop file
 packaging/linux/* text eol=lf
+# source archives kept because their own address is gone: byte for byte
+packaging/sources/* binary
