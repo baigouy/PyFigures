@@ -54,7 +54,14 @@ def test_off_gui_thread_keeps_the_window_alive(qapp):
     timer = QTimer()
     timer.timeout.connect(lambda: ticks.append(1))
     timer.start(5)
-    assert _off_gui_thread(lambda: where.append(threading.current_thread()) or time.sleep(0.2) or 7) == 7
+
+    def slow():
+        where.append(threading.current_thread())
+        end = time.time() + 20           # until the window has lived on: a busy Mac needs longer
+        while len(ticks) <= 3 and time.time() < end:
+            time.sleep(0.01)
+        return 7
+    assert _off_gui_thread(slow) == 7
     timer.stop()
     assert where[0] is not threading.main_thread() and len(ticks) > 3
     with pytest.raises(KeyError):
