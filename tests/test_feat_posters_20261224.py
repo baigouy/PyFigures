@@ -286,7 +286,9 @@ def test_mcp_text_width_size_and_height(mcp, tmp_path):
     t = ok(M.add_poster_text(p, LONG, x_mm=50, y_mm=100, width_mm=300, font_size_pt=28))
     assert (t["width_mm"], t["font_size_pt"], t["style"]) == (300, 28, None) and t["height_mm"] > 40
     fit = ok(M.add_poster_text(p, LONG, x_mm=50, y_mm=300, width_mm=300, height_mm=60))
-    assert 50 < fit["height_mm"] <= 60 and fit["font_size_pt"] > 28
+    # the largest size that fits, whatever the computer's font: half a point more does not
+    bigger = ok(M.add_poster_text(p, LONG, x_mm=50, y_mm=300, width_mm=300, font_size_pt=fit["font_size_pt"] + 0.5))
+    assert fit["height_mm"] <= 60 < bigger["height_mm"]
     # no width: on one line when it fits, else the page less its margins
     assert ok(M.add_poster_text(p, "Short title", style="h1"))["width_mm"] < 600
     assert ok(M.add_poster_text(p, LONG, style="h1"))["width_mm"] == pytest.approx(1189 - 30)

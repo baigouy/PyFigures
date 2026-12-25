@@ -785,6 +785,8 @@ def perform(qapp, g, files, file_answers, out, key, run=None):
             handler = text_input(files["png2"])
         dialogs.append((match, handler))
     act = H.action(g, key)
+    said = []                 # on a slow computer the end of a loading clears the message too soon
+    g.statusBar().messageChanged.connect(lambda text: said.append(text) if text else None)
     with H.dialogs() as pilot:
         for match, handler in dialogs:
             pilot.expect(match, handler)
@@ -792,7 +794,7 @@ def perform(qapp, g, files, file_answers, out, key, run=None):
         act.trigger()
         H.settle(qapp, g, lambda: len(pilot.queue) <= 1, timeout=40)
         H.settle(qapp, g)
-    run["status"] = g.statusBar().currentMessage()
+    run["status"] = g.statusBar().currentMessage() or (said[-1] if said else "")
     return pilot, run
 
 
