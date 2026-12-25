@@ -2,7 +2,7 @@
 the poster designer's counterpart of pyfigures.recipe for .pyf figures.
 
     output: trip/iceland.pyfalbum        # .pyfposter for one plain page
-    page: A4                             # A4..A0, or {width_mm: 300, height_mm: 300}
+    page: A4                             # A6..A0, "A0 landscape", or {width_mm: 300, height_mm: 300}
     album: true                          # front cover + spreads + back cover
     render: trip/iceland.pdf             # optional: .pdf = every page; .png/.jpg/.tif/.svg = page 1
     web: trip/iceland.html               # optional: self-contained HTML photo book
@@ -20,6 +20,10 @@ the poster designer's counterpart of pyfigures.recipe for .pyf figures.
 Without ``album: true`` use ``pages:`` (a list of page specs, each with an
 optional ``kind``: single / spread / cover_front / cover_back), or a single
 page's keys at the top level for a one-page poster.
+
+A text wraps at its ``width_mm`` (default: one line, or the page's width less
+its margins); ``font_size_pt``, in points on the page, replaces its ``style``'s
+size. Its height follows the text.
 
 Every path is relative to the recipe file. Unknown keys, missing files,
 unreadable images and empty globs are errors, reported before anything is
@@ -40,7 +44,7 @@ _TOP_KEYS = {'output', 'page', 'album', 'render', 'render_dpi', 'web', 'pages', 
              'spreads', 'back_cover'}
 _PAGE_KEYS = {'kind', 'background', 'images', 'arrange', 'text', 'width_mm', 'height_mm'}
 _IMAGE_KEYS = {'image', 'frame', 'caption', 'x_mm', 'y_mm', 'width_mm', 'height_mm', 'theta'}
-_TEXT_KEYS = {'html', 'style', 'x_mm', 'y_mm', 'theta', 'width_mm'}
+_TEXT_KEYS = {'html', 'style', 'x_mm', 'y_mm', 'theta', 'width_mm', 'font_size_pt'}
 _BG_KEYS = {'image', 'zoom', 'pan_x', 'pan_y'}
 _ARRANGE_KINDS = ('grid', 'scatter', 'fan', 'none')
 _IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.pyf'}   # .pyf: flattened figure
@@ -155,7 +159,7 @@ def _plan_page(spec, base, where, default_kind='single'):
         raise PosterRecipeError(f'{where}: a page must be a mapping')
     _unknown(spec, _PAGE_KEYS, where)
     kind = spec.get('kind', default_kind)
-    from pyfigures.poster.poster_shapes import PAGE_KINDS, TEXT_STYLE_PRESETS
+    from pyfigures.poster.poster_shapes import MAX_FONT_SIZE_PT, PAGE_KINDS, TEXT_STYLE_PRESETS
     if kind not in PAGE_KINDS:
         raise PosterRecipeError(f'{where}: unknown kind {kind!r}; use one of {PAGE_KINDS}')
     page = {'kind': kind, 'images': [], 'text': [], 'background': None, 'arrange': None,
@@ -200,6 +204,8 @@ def _plan_page(spec, base, where, default_kind='single'):
                 _num(t[k], f'{w}.{k}')
         if 'width_mm' in t:
             _num(t['width_mm'], f'{w}.width_mm', positive=True)
+        if 'font_size_pt' in t and not 1 <= _num(t['font_size_pt'], f'{w}.font_size_pt') <= MAX_FONT_SIZE_PT:
+            raise PosterRecipeError(f'{w}.font_size_pt: between 1 and {MAX_FONT_SIZE_PT} points')
         page['text'].append(dict(t, style=style))
     return page
 
@@ -227,7 +233,7 @@ def plan_recipe(recipe, recipe_path):
             size = preset_size(page)
         except ValueError:
             raise PosterRecipeError(f'page: unknown preset {page!r}; use one of '
-                                    f'{", ".join(PAGE_PRESETS)} or {{width_mm: ..., height_mm: ...}}') from None
+                                    f'{", ".join(PAGE_PRESETS)}, "A4 landscape" or {{width_mm: ..., height_mm: ...}}') from None
     elif isinstance(page, dict):
         _unknown(page, {'width_mm', 'height_mm'}, 'page')
         size = (_num(page.get('width_mm'), 'page.width_mm', positive=True),
@@ -281,6 +287,14 @@ def plan_recipe(recipe, recipe_path):
     if isinstance(dpi, bool) or not isinstance(dpi, int) or not (1 <= dpi <= 2400):
         raise PosterRecipeError('render_dpi: an integer between 1 and 2400')
     return {'output': output, 'size': size, 'album': album, 'pages': pages, 'dpi': dpi, **extras}
+
+
+def _name(shape):
+    """How a warning names a photo or a text."""
+    if hasattr(shape, 'path'):
+        return os.path.basename(shape.source_pyf or shape.path)
+    words = ' '.join(shape.doc.toPlainText().split())
+    return f'the text "{words[:30]}{"…" if len(words) > 30 else ""}"'
 
 
 def build_from_plan(plan, canvas=None):
@@ -339,16 +353,14 @@ def build_from_plan(plan, canvas=None):
                 kind, layout, params = spec['arrange']
                 canvas.arrange(kind, layout_name=layout, **params)
             for t in spec['text']:
-                shape = canvas.add_text(t.get('html'), x_mm=t.get('x_mm'), y_mm=t.get('y_mm'),
-                                        theta=t.get('theta', 0.0), style=t['style'])
-                if 'width_mm' in t:
-                    aspect = shape.width_mm / shape.height_mm
-                    c = shape.center_mm()
-                    shape.width_mm, shape.height_mm = t['width_mm'], t['width_mm'] / aspect
-                    if 'x_mm' not in t:
-                        shape.set_center_mm(c.x(), c.y())
+                canvas.add_text(t.get('html'), x_mm=t.get('x_mm'), y_mm=t.get('y_mm'),
+                                theta=t.get('theta', 0.0), style=t['style'],
+                                width_mm=t.get('width_mm'), font_size_pt=t.get('font_size_pt'))
         canvas.current_page_index = 0
         canvas.selected = None
+    past = canvas._overhangs()
+    off_page = [f'page {i + 1}: {_name(s)} goes {past[id(s)]:.0f} mm past the edge of the page'
+                for i, s in canvas.off_page_shapes()]
     out = plan['output']
     os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     canvas.save(out, filetype=os.path.splitext(out)[1].lstrip('.').lower())
@@ -366,7 +378,7 @@ def build_from_plan(plan, canvas=None):
         os.makedirs(os.path.dirname(plan['web']) or '.', exist_ok=True)
         canvas.export_album_web(plan['web'])
         result['web'] = plan['web']
-    warnings = canvas.take_export_warnings()
+    warnings = off_page + canvas.take_export_warnings()
     if warnings:
         result['warnings'] = warnings
     return result

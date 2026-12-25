@@ -185,20 +185,19 @@ def test_add_text_styles_scale_with_page(tmp_path):
     h1_a0 = ok(M.add_poster_text(p0, style="h1"))
     body = ok(M.add_poster_text(p4, "Hello", style="body"))
     assert h1_a4["kind"] == "text" and h1_a4["style"] == "h1"
-    assert h1_a4["height_mm"] == pytest.approx(297 * 0.05)
-    assert h1_a0["height_mm"] / h1_a4["height_mm"] == pytest.approx(1189 / 297, rel=1e-3)
-    assert body["height_mm"] < h1_a4["height_mm"]
+    assert h1_a4["font_size_pt"] == 29.5                  # true points since 2026-12-24
+    assert h1_a0["font_size_pt"] / h1_a4["font_size_pt"] == pytest.approx(1189 / 297, rel=0.01)
+    assert body["height_mm"] < h1_a4["height_mm"] and body["font_size_pt"] == 9
     assert "Hello" in body["html"]
     err(M.add_poster_text(p4, style="h7"), "unknown style")
 
 
-def test_add_text_one_side_keeps_text_aspect(tmp_path):
+def test_add_text_width_keeps_the_font_size(tmp_path):
     p = _poster(tmp_path)
     t = ok(M.add_poster_text(p, "<b>A fairly long title</b>"))
-    aspect = t["width_mm"] / t["height_mm"]
     w = ok(M.add_poster_text(p, "<b>A fairly long title</b>", width_mm=100))
     assert w["width_mm"] == pytest.approx(100)
-    assert w["width_mm"] / w["height_mm"] == pytest.approx(aspect, rel=1e-3)
+    assert (w["font_size_pt"], w["height_mm"]) == (t["font_size_pt"], t["height_mm"])   # one line in both
     # still centred on the page
     assert w["x_mm"] + 50 == pytest.approx(105, abs=0.01)
 

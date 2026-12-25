@@ -26,8 +26,9 @@ from pyfigures.gui.user_prefs import load_theme
 from pyfigures.poster.poster_canvas import PosterCanvas, _MmToPx, asking_about_scripts
 from pyfigures.poster.poster_shapes import TEXT_STYLE_PRESETS, TEXT_STYLE_ORDER
 
-from pyfigures.poster.page_presets import PAGE_PRESETS
+from pyfigures.poster.page_presets import PAGE_PRESETS, preset_of
 
+CUSTOM_PAGE = 'Custom…'
 IMAGE_FILE_FILTER = 'Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)'
 # "Add image..." also accepts a .pyf scientific figure: it's flattened to a
 # plain PNG (see poster_canvas._render_pyf_to_png) and added exactly like any
@@ -201,7 +202,8 @@ class PosterWindow(QMainWindow):
         self.add_text_action = QAction('Add text…', self)
         self.add_text_action.setToolTip('Add a body-sized text box — rich formatting (bold, color, '
                                         'font, Greek letters); double-click any text box later to '
-                                        'edit it again. Use the dropdown arrow for a heading size '
+                                        'edit it again. The text wraps: drag a side of its box to '
+                                        'change the width. Use the dropdown arrow for a heading size '
                                         '(H1/H2/H3), sized as a fraction of the page so it scales '
                                         'with the page size instead of a fixed point size.')
         self.add_text_action.triggered.connect(lambda: self.add_text('body'))
@@ -349,17 +351,70 @@ class PosterWindow(QMainWindow):
         page_layout.setContentsMargins(4, 0, 4, 0)
         page_layout.addWidget(QLabel('Page:'))
         self.page_combo = QComboBox()
-        self.page_combo.addItems(list(PAGE_PRESETS.keys()) + ['Custom'])
+        self.page_combo.addItems(list(PAGE_PRESETS.keys()) + [CUSTOM_PAGE])
         self.page_combo.setCurrentText('A4')
+        self.page_combo.setToolTip('Size of the page. Custom… asks for a width and a height in mm.')
         self.page_combo.currentTextChanged.connect(self._on_page_preset_changed)
+        # activated: also when a page of a custom size is given another one
+        self.page_combo.textActivated.connect(self._on_page_size_chosen)
         page_layout.addWidget(self.page_combo)
+        self.landscape_button = QToolButton()
+        self.landscape_button.setText('Landscape')
+        self.landscape_button.setCheckable(True)
+        self.landscape_button.setToolTip('Turn the page: wider than high when on. What is on the page '
+                                         'stays where it is.')
+        self.landscape_button.clicked.connect(self._on_landscape_clicked)
+        page_layout.addWidget(self.landscape_button)
         bar.addWidget(page_widget)
+
+    def _one_page_size_mm(self):
+        """The size of one physical page: a spread is two of them side by side."""
+        w = self.canvas.page_width_mm
+        return (w / 2.0 if self.canvas.current_page.kind == 'spread' else w), self.canvas.page_height_mm
 
     def _on_page_preset_changed(self, name):
         if name in PAGE_PRESETS:
             w, h = PAGE_PRESETS[name]
-            self.canvas.set_document_page_size_mm(w, h)
-            self._refresh_page_list()
+            self._set_page_size(*((h, w) if self.landscape_button.isChecked() else (w, h)))
+
+    def _on_page_size_chosen(self, name):
+        if name != CUSTOM_PAGE:
+            return
+        from pyfigures.poster.page_size_dialog import PageSizeDialog
+        dlg = PageSizeDialog(*self._one_page_size_mm(), parent=self, album=self.canvas.album_mode)
+        if dlg.exec():
+            self._set_page_size(*dlg.size_mm())
+        else:
+            self._sync_page_size_combo()
+
+    def _on_landscape_clicked(self, landscape):
+        w, h = self._one_page_size_mm()
+        if (w > h) != landscape:
+            w, h = h, w
+        self._set_page_size(w, h)
+
+    def _set_page_size(self, width_mm, height_mm):
+        """Nothing on the page moves by itself; what goes past an edge is said, and moved
+        inside if the person wants."""
+        off = self.canvas.set_document_page_size_mm(width_mm, height_mm)
+        self._refresh_page_list()
+        if not off:
+            return
+        one = len(off) == 1
+        answer = QMessageBox.question(
+            self, 'Past the edge of the page',
+            f'With this page size, {len(off)} item{"" if one else "s"} go{"es" if one else ""} past the '
+            f'edge of the page and will be cut off.\n\nMove {"it" if one else "them"} inside the page? '
+            'No leaves everything where it is.',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if answer != QMessageBox.Yes:
+            return
+        too_big = self.canvas.bring_onto_page(off)
+        self._refresh_page_list()
+        if too_big:
+            QMessageBox.information(self, 'Too big for the page',
+                                    f'{len(too_big)} item{"" if len(too_big) == 1 else "s"} larger than the '
+                                    'page still go past its edge: make them smaller.')
 
     def _reload_toolbar_icons(self, theme_name):
         """Tint every toolbar icon for *theme_name* ('light'/'dark'), mirroring
@@ -537,14 +592,11 @@ class PosterWindow(QMainWindow):
         return pixmap
 
     def _sync_page_size_combo(self):
-        w, h = self.canvas.page_width_mm, self.canvas.page_height_mm
-        if self.canvas.current_page.kind == 'spread':
-            w /= 2.0                       # two pages of the size shown
-        match = next((name for name, (pw, ph) in PAGE_PRESETS.items()
-                     if abs(pw - w) < 0.01 and abs(ph - h) < 0.01), 'Custom')
+        w, h = self._one_page_size_mm()
         self.page_combo.blockSignals(True)
-        self.page_combo.setCurrentText(match)
+        self.page_combo.setCurrentText(preset_of(w, h) or CUSTOM_PAGE)
         self.page_combo.blockSignals(False)
+        self.landscape_button.setChecked(w > h)
 
     # ---- actions -------------------------------------------------
 

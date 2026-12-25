@@ -16,7 +16,7 @@ import os
 
 from qtpy.QtCore import QRectF, QPointF, Qt
 from qtpy.QtGui import (QPixmap, QImageReader, QTransform, QPolygonF, QPainter, QColor, QPen, QTextDocument,
-                        QFontMetricsF)
+                        QFontMetricsF, QFont, QTextCharFormat, QTextCursor, QTextFormat, QTextOption)
 
 _QT_OR_NOT_IMAGES = {'.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.svg', '.ico',
                      '.csv', '.tsv', '.txt', '.json', '.yaml', '.yml', '.xml', '.html', '.md',
@@ -103,22 +103,111 @@ _FRAME_PADDING_MM = {
     'polaroid': (6.0, 6.0, 6.0, 22.0),
 }
 
-# Markdown-style heading presets for PosterText — each is a target box
-# *height* expressed as a fraction of the page height rather than a fixed
+# Markdown-style heading presets for PosterText — each is a target height of
+# one line expressed as a fraction of the page height rather than a fixed
 # point size, so "Heading 1" on an A0 poster comes out proportionally as
 # big as "Heading 1" on an A4 page, adapted to the document instead of
-# needing to be picked by hand each time (PosterText.paint already scales
-# its document's font uniformly to fill the box — see poster_shapes.py's
-# PosterText docstring — so the box height alone determines the rendered
-# size regardless of the point size written into the HTML).
+# needing to be picked by hand each time. style_font_size_pt gives the point
+# size of a text that wraps; the texts of old files scale to the box height.
 TEXT_STYLE_PRESETS = {
-    'h1': {'label': 'Heading 1 (Title)', 'height_frac': 0.050, 'default_html': '<b>Heading 1</b>'},
-    'h2': {'label': 'Heading 2', 'height_frac': 0.035, 'default_html': '<b>Heading 2</b>'},
-    'h3': {'label': 'Heading 3', 'height_frac': 0.025, 'default_html': '<b>Heading 3</b>'},
+    'h1': {'label': 'Heading 1 (Title)', 'height_frac': 0.050, 'default_html': 'Heading 1'},
+    'h2': {'label': 'Heading 2', 'height_frac': 0.035, 'default_html': 'Heading 2'},
+    'h3': {'label': 'Heading 3', 'height_frac': 0.025, 'default_html': 'Heading 3'},
     'body': {'label': 'Body text', 'height_frac': 0.015, 'default_html': 'Body text'},
     'caption': {'label': 'Caption', 'height_frac': 0.011, 'default_html': '<i>Caption</i>'},
 }
 TEXT_STYLE_ORDER = ('h1', 'h2', 'h3', 'body', 'caption')
+MIN_TEXT_WIDTH_MM = 5.0
+
+
+def style_font_size_pt(style, page_width_mm, page_height_mm):
+    """The point size of a text style on one physical page, to the half point.
+    From the page's area, so a page turned to landscape keeps its sizes: the
+    height used is that of the portrait A-series page of the same area."""
+    height_mm = math.sqrt(page_width_mm * page_height_mm * math.sqrt(2.0))
+    line_pt = height_mm * TEXT_STYLE_PRESETS[style]['height_frac'] / 25.4 * 72.0
+    return max(1.0, round(line_pt * 0.7 * 2.0) / 2.0)      # a line is about 1.4 x its font size
+
+
+# A text that wraps is laid out with this many units in a point: Qt rounds letters to
+# whole units, so at the screen's 96 per inch an 11 pt text printed at 11.25
+UNITS_PER_PT = 10
+UNIT_MM = 25.4 / 72.0 / UNITS_PER_PT
+MAX_FONT_SIZE_PT = 1000
+
+
+def _stated_sizes(doc):
+    """(start, end, points or 0, is_block) for every piece of *doc*: 0 = the default font's."""
+    def points(fmt):                      # HTML may state pixels: 96 per inch
+        return fmt.fontPointSize() or fmt.intProperty(QTextFormat.Property.FontPixelSize) * 0.75
+    block = doc.begin()
+    while block.isValid():
+        yield block.position(), block.position(), points(block.charFormat()), True
+        it = block.begin()
+        while not it.atEnd():
+            piece = it.fragment()
+            yield (piece.position(), piece.position() + piece.length(),
+                   points(piece.charFormat()), False)
+            it += 1
+        block = block.next()
+
+
+def _scale_fonts(doc, ratio):
+    spans = [s for s in _stated_sizes(doc) if s[2] > 0]
+    font = QFont(doc.defaultFont())
+    font.setPointSizeF(font.pointSizeF() * ratio)
+    doc.setDefaultFont(font)
+    for start, end, size, is_block in spans:
+        fmt = QTextCharFormat()
+        fmt.setFontPointSize(size * ratio)
+        cursor = QTextCursor(doc)
+        cursor.setPosition(start)
+        if is_block:
+            cursor.mergeBlockCharFormat(fmt)
+        else:
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.mergeCharFormat(fmt)
+
+
+def _state_sizes(doc):
+    """Every word of *doc* states its size in points, as once saved and reopened (Qt
+    writes the default size on all of them, which then hides a size in pixels)."""
+    _scale_fonts(doc, 1.0)
+    doc.setHtml(doc.toHtml())
+
+
+def _to_layout_units(doc):
+    """Scale *doc* to UNITS_PER_PT: its letters, and the spaces around its
+    paragraphs and lists. The letters in "pixels", as points would be converted
+    with the resolution of the screen, and with another one in an SVG export."""
+    default = doc.defaultFont().pointSizeF()
+    for start, end, size, is_block in list(_stated_sizes(doc)):
+        if not size:
+            continue
+        cursor = QTextCursor(doc)
+        # (the first letter's format is read just after it)
+        cursor.setPosition(start if is_block else start + 1)
+        fmt = cursor.blockCharFormat() if is_block else cursor.charFormat()
+        fmt.clearProperty(QTextFormat.Property.FontPointSize)
+        fmt.setProperty(QTextFormat.Property.FontPixelSize, round(size * UNITS_PER_PT))
+        if is_block:
+            cursor.setBlockCharFormat(fmt)
+        else:
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(fmt)
+    font = QFont(doc.defaultFont())
+    font.setPixelSize(round(default * UNITS_PER_PT))
+    doc.setDefaultFont(font)
+    k = 72.0 * UNITS_PER_PT / 96.0             # the spaces are in HTML pixels, 96 per inch
+    doc.setIndentWidth(doc.indentWidth() * k)
+    block = doc.begin()
+    while block.isValid():
+        fmt = block.blockFormat()
+        for name in ('topMargin', 'bottomMargin', 'leftMargin', 'rightMargin', 'textIndent'):
+            getattr(fmt, 'set' + name[0].upper() + name[1:])(getattr(fmt, name)() * k)
+        QTextCursor(block).setBlockFormat(fmt)
+        block = block.next()
 
 # A multi-page document (see PosterCanvas.pages) mixes these freely:
 # 'single' — a plain one-off poster page (the only kind that ever exists in
@@ -309,6 +398,8 @@ class PosterImage:
         transform.rotate(self.theta)
         return {key: center + transform.map(pt) for key, pt in local.items()}
 
+    resize_handles_mm = corner_handles_mm
+
     def source_rect_px(self, pm):
         """The sub-rect of the original pixmap *pm* that crop_left/top/right/
         bottom leaves visible, in source pixel coordinates."""
@@ -492,6 +583,11 @@ class PosterText:
     PosterCanvas._apply_resize_drag) with no per-shape-type branching
     needed there. Editing the words themselves happens in a separate
     dialog (pyfigures.poster.poster_text_dialog), not via the canvas.
+
+    That is how the texts of files saved before 2026-12-24 are kept. A new
+    text is made with *font_size_pt* and wraps instead (`wraps`): width_mm is
+    the width its lines wrap at, the sizes in its document are points on the
+    printed page, and height_mm follows the text (see refit_box).
     """
 
     # No frame/crop/pixmap concept — PosterCanvas code that is genuinely
@@ -502,9 +598,15 @@ class PosterText:
     is_template = False
 
     def __init__(self, html=None, x_mm=20.0, y_mm=20.0, width_mm=None, height_mm=None,
-                 theta=0.0, group_id=None, style=None):
+                 theta=0.0, group_id=None, style=None, font_size_pt=None):
+        self.wraps = font_size_pt is not None
+        self._laid = None                 # see _wrapped_doc
         self.doc = QTextDocument()
-        self.doc.setDocumentMargin(2.0)
+        self.doc.setDocumentMargin(0.0 if self.wraps else 2.0)
+        if self.wraps:
+            font = QFont(self.doc.defaultFont())
+            font.setPointSizeF(font_size_pt)      # of the words with no size of their own
+            self.doc.setDefaultFont(font)
         self.doc.setHtml(html if html is not None else '<span style="font-size:24pt"><b>Title</b></span>')
         self.x_mm = x_mm
         self.y_mm = y_mm
@@ -519,6 +621,12 @@ class PosterText:
         # box does not clear this; the label is just stale until the combo
         # is touched again.
         self.style = style
+        if self.wraps:
+            _state_sizes(self.doc)
+            self.width_mm = width_mm if width_mm is not None else self.one_line_width_mm()
+            self.height_mm = height_mm if height_mm is not None else self._text_height_mm()
+            self.refit_box()              # a missing font can make the text taller than saved
+            return
         nat_w, nat_h = self._natural_size_px()
         aspect = nat_w / nat_h
         if height_mm is None and width_mm is None:
@@ -538,6 +646,8 @@ class PosterText:
     def set_html(self, html):
         """Replace the text content, then re-fit the box (see refit_box)."""
         self.doc.setHtml(html)
+        if self.wraps:
+            _state_sizes(self.doc)
         self.refit_box()
 
     def refit_box(self):
@@ -545,11 +655,89 @@ class PosterText:
         (possibly just-changed) natural aspect ratio, centered on the old
         position — call after the text content changes (set_html, or the
         rich-text dialog editing self.doc directly) so retyping a short
-        title into a long sentence doesn't leave the box squashed/stretched."""
+        title into a long sentence doesn't leave the box squashed/stretched.
+        A text that wraps keeps its width: its height follows the text."""
+        if self.wraps:
+            self.set_width_mm(self.width_mm)
+            return
         center = self.center_mm()
         nat_w, nat_h = self._natural_size_px()
         self.width_mm = self.height_mm * (nat_w / nat_h)
         self.set_center_mm(center.x(), center.y())
+
+    # ---- texts that wrap ----
+
+    def set_width_mm(self, width_mm, fixed='tl'):
+        """Wrap at *width_mm*, same font; the height follows and the corner
+        *fixed* ('tl' or 'tr') stays where it is, also on a turned text."""
+        before = self.corner_handles_mm()[fixed]
+        self.width_mm = max(float(width_mm), MIN_TEXT_WIDTH_MM)
+        self.height_mm = self._text_height_mm()
+        now = self.corner_handles_mm()[fixed]
+        self.move_by_mm(before.x() - now.x(), before.y() - now.y())
+
+    @property
+    def font_size_pt(self):
+        """The size most of the text has, in points on the page; None for a
+        text of an old file, whose size is that of its box."""
+        if not self.wraps:
+            return None
+        default, letters = self.doc.defaultFont().pointSizeF(), {}
+        for start, end, size, is_block in _stated_sizes(self.doc):
+            if not is_block:
+                size = round(size or default, 2)
+                letters[size] = letters.get(size, 0) + end - start
+        return max(letters, key=letters.get) if letters else round(default, 2)
+
+    def set_font_size_pt(self, points):
+        """Give the text this size; words made bigger or smaller stay so in proportion."""
+        _scale_fonts(self.doc, points / self.font_size_pt)
+        self.refit_box()
+
+    def fit_height_mm(self, height_mm):
+        """The largest size (half points) at which the text, wrapped at its
+        width, is no taller than *height_mm*. False if even 1 pt is too tall."""
+        low, high = 2, 2 * MAX_FONT_SIZE_PT       # half points
+        while low < high:
+            middle = (low + high + 1) // 2
+            self.set_font_size_pt(middle / 2.0)
+            if self.height_mm <= height_mm:
+                low = middle
+            else:
+                high = middle - 1
+        self.set_font_size_pt(low / 2.0)
+        return self.height_mm <= height_mm
+
+    def one_line_width_mm(self):
+        """The width at which the longest line just does not wrap."""
+        return (math.ceil(self._wrapped_doc(None).idealWidth()) + 1) * UNIT_MM
+
+    def _text_height_mm(self):
+        return max(self._wrapped_doc(self.width_mm).size().height(), 1.0) * UNIT_MM
+
+    def _wrapped_doc(self, width_mm):
+        """The document as drawn (in units of UNIT_MM), wrapped at *width_mm*
+        (None: not at all). A copy: the text editor shows self.doc itself."""
+        key = (self.doc.revision(), self.doc.defaultFont().toString())
+        if self._laid is None or self._laid[0] != key:
+            try:
+                from batoolset.drawings.math_text import typeset
+                doc = typeset(self.doc)
+            except Exception:
+                doc = self.doc
+            if doc is self.doc:
+                doc = doc.clone()
+            doc.setDocumentMargin(0.0)            # not copied by clone()
+            _to_layout_units(doc)
+            option = QTextOption(doc.defaultTextOption())
+            option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+            doc.setDefaultTextOption(option)
+            self._laid = (key, doc)
+        doc = self._laid[1]
+        width = -1 if width_mm is None else width_mm / UNIT_MM
+        if doc.textWidth() != width:
+            doc.setTextWidth(width)
+        return doc
 
     def _layout_doc(self):
         """self.doc with its $…$ typeset as maths (batoolset.drawings.math_text),
@@ -620,6 +808,14 @@ class PosterText:
         transform.rotate(self.theta)
         return {key: center + transform.map(pt) for key, pt in local.items()}
 
+    def resize_handles_mm(self):
+        """The handles shown: the corners, or for a text that wraps the middle
+        of its left and right sides ('l', 'r'), which change its width."""
+        corners = self.corner_handles_mm()
+        if not self.wraps:
+            return corners
+        return {side: (corners['t' + side] + corners['b' + side]) / 2.0 for side in 'lr'}
+
     def paint(self, painter: QPainter, mm_to_px):
         scale = mm_to_px.scale
         center = self.center_mm()
@@ -631,6 +827,13 @@ class PosterText:
 
         box_w_px = self.width_mm * scale
         box_h_px = self.height_mm * scale
+        if self.wraps:
+            painter.translate(-box_w_px / 2.0, -box_h_px / 2.0)
+            painter.scale(scale * UNIT_MM, scale * UNIT_MM)
+            from batoolset.drawings.shapes.txt2d import draw_document
+            draw_document(self._wrapped_doc(self.width_mm), painter)
+            painter.restore()
+            return
         nat_w_px, nat_h_px = self._natural_size_px()
         # Uniform font-scale so the box's aspect-locked resize (shared code
         # with PosterImage) directly controls text size — no reflow/wrap.

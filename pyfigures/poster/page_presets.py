@@ -17,9 +17,20 @@ PAGE_PRESETS = {
 
 
 def preset_size(name):
-    """(width, height) mm of a page preset, any case ("a4", "letter");
-    ValueError for an unknown name."""
+    """(width, height) mm of a page preset, any case ("a4", "letter"),
+    turned with "a4 landscape"; ValueError for an unknown name."""
+    words = str(name).strip().lower().split()
+    orientation = words.pop() if len(words) > 1 and words[-1] in ('landscape', 'portrait') else 'portrait'
     for key, size in PAGE_PRESETS.items():
-        if key.lower() == str(name).strip().lower():
-            return size
-    raise ValueError(f'unknown page preset {name!r}; use one of {", ".join(PAGE_PRESETS)}')
+        if [key.lower()] == words:
+            return size[::-1] if orientation == 'landscape' else size
+    raise ValueError(f'unknown page preset {name!r}; use one of {", ".join(PAGE_PRESETS)}, '
+                     'followed by "landscape" for a page wider than high')
+
+
+def preset_of(width_mm, height_mm):
+    """The name of the preset of this size, either way up; None for a custom size."""
+    for key, (w, h) in PAGE_PRESETS.items():
+        if any(abs(a - width_mm) < 0.01 and abs(b - height_mm) < 0.01 for a, b in ((w, h), (h, w))):
+            return key
+    return None

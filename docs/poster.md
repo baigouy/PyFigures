@@ -68,8 +68,10 @@ into a photo album, and each designer refuses to open the other's files.
 **1. Open the tool.** `Tools > Poster / collage designer…` opens a
 standalone window; the main figure editor stays exactly as it was.
 
-**2. Pick a page size.** The toolbar's *Page* dropdown offers A0–A4
-(portrait), defaulting to **A4**. *Zoom+* / *Zoom−* / reset (also `Ctrl +` /
+**2. Pick a page size.** The toolbar's *Page* dropdown offers A0–A6,
+Letter, Legal and Tabloid (default **A4**) and *Custom…* (width and height in
+mm); *Landscape* turns the page. What is on the page stays where it is; if
+something now goes past an edge, the window offers to move it inside. *Zoom+* / *Zoom−* / reset (also `Ctrl +` /
 `Ctrl -` / `Ctrl 0`) change on-screen magnification only, not the page size —
 the same controls and shortcuts as the main editor's canvas.
 
@@ -114,10 +116,12 @@ click elsewhere) adds nothing.
 the page and immediately opens a rich-text editor (the same one the main
 editor uses for its own text annotations — bold/italic/underline, font,
 foreground/background color, Greek letters). Double-click any text box later
-to reopen that editor and keep editing it. A text box moves, rotates, and
-resizes exactly like an image (drag a corner — the box, font included, scales
-up or down together; there's no reflow/wrap, so short titles work best), but
-has no frame/crop/photo underneath it.
+to reopen that editor and keep editing it. A text box moves and
+rotates like an image. Its lines wrap: drag its left or right side to change the
+width, the height follows the text and the font size never changes. The size
+shown in the editor is the printed size in points. (Texts of posters made before
+this keep scaling with their box, as when they were made; add the text again to
+get one that wraps.)
 
 The small dropdown arrow on *Add text…* offers Markdown-style size presets —
 **Heading 1** (title-sized) down through **Heading 2**, **Heading 3**, **Body
@@ -548,7 +552,8 @@ so a Qt crash can't take the MCP server down.
 "spread"/"cover_front"/"cover_back"/"single" — see "Multiple pages" above) turns any document into a multi-page album; `list_poster_pages`
 inventories every page (index/kind/size/shape_count/has_background);
 `remove_poster_page` / `duplicate_poster_page` / `move_poster_page` /
-`set_poster_page_kind` manage them. Every other poster tool above accepts an
+`set_poster_page_kind` manage them, `set_poster_page_size` changes the size of the
+pages (landscape, custom). Every other poster tool above accepts an
 optional `page` argument (0-based) to target a page other than the first —
 omit it for a plain single-page poster. `render_poster_album(poster_path,
 out_path, dpi)` renders every page as one multi-page PDF (a spread becomes
@@ -608,7 +613,7 @@ album rebuilt whenever new photos arrive. Paths are relative to the recipe.
 
 ```yaml
 output: trip/iceland.pyfalbum     # .pyfposter for a single plain page
-page: A4                          # A4..A0, or {width_mm: 300, height_mm: 300}
+page: A4                          # A6..A0, "A0 landscape", or {width_mm: 300, height_mm: 300}
 album: true                       # front cover + spreads + back cover
 render: trip/iceland.pdf          # optional: .pdf = every page; .png/.jpg/.tif/.svg = page 1
 render_dpi: 300
@@ -633,7 +638,8 @@ Without `album: true`, use `pages: [...]` (each page may set `kind`), or put a
 single page's `background` / `images` / `arrange` / `text` at the top level.
 Image entries take `frame`, `caption`, `x_mm`/`y_mm`, `width_mm`/`height_mm`
 (one side keeps the photo's aspect ratio) and `theta`; text entries take
-`html`, `style` (h1/h2/h3/body/caption), `x_mm`/`y_mm`, `theta`, `width_mm`.
+`html`, `style` (h1/h2/h3/body/caption), `x_mm`/`y_mm`, `theta`, `width_mm`
+(where the lines wrap) and `font_size_pt` (instead of the style's size).
 Arrangements never move the text boxes. Unknown keys, missing files,
 unreadable images and empty globs are reported before anything is written.
 

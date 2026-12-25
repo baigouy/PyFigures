@@ -76,7 +76,7 @@ def create_poster(poster_path: str, page_preset: str | None = "A4",
     cropping, unlike panels in the scientific figure editor.
 
     *page_preset* is one of A6/A5/A4 (default)/A3/A2/A1/A0, Letter, Legal or
-    Tabloid (portrait);
+    Tabloid, portrait; add " landscape" for a page wider than high ("A0 landscape");
     pass explicit page_width_mm/page_height_mm instead for a custom size.
     Returns the new document's page size and (empty) image list as JSON.
     """
@@ -99,7 +99,7 @@ def create_album(album_path: str, page_preset: str | None = "A4",
     not exist yet: an album is only ever created as one, an existing poster
     is never converted (build_poster_from_recipe with `album: true` also
     makes one). *page_preset* is one of A6/A5/A4 (default)/A3/A2/A1/A0, Letter,
-    Legal or Tabloid for a single
+    Legal or Tabloid, or "A4 landscape", for a single
     page (a cover); a spread is twice as wide. Pass page_width_mm/
     page_height_mm instead for a custom page size.
     Returns the new album's first page and page count as JSON.
@@ -195,12 +195,41 @@ def set_poster_page_kind(poster_path: str, page: int, kind: str) -> str:
     """Change page *page*'s (0-based, see list_poster_pages) kind after the
     fact — e.g. turn a plain page into a "cover_front"/"cover_back", or a
     "spread"/"single". Only the kind changes; width_mm/height_mm and its
-    content are untouched (resize with add_poster_page's width_mm/height_mm
-    at creation time, or move/duplicate/remove and re-add if you need a
-    different size). Returns the updated page list as JSON."""
+    content are untouched (resize with set_poster_page_size).
+    Returns the updated page list as JSON."""
     if kind not in _POSTER_PAGE_KINDS:
         return f"ERROR: unknown kind {kind!r}; use one of {_POSTER_PAGE_KINDS}"
     return _poster_result(*_run_poster_op(["set-page-kind", poster_path, str(page), kind]))
+
+
+@mcp.tool()
+def set_poster_page_size(poster_path: str, page_preset: str | None = None,
+                         page_width_mm: float | None = None, page_height_mm: float | None = None,
+                         page: int | None = None, bring_inside: bool = False) -> str:
+    """Change the page size of a poster or album: landscape, portrait or custom.
+
+    *page_preset* as in create_poster ("A0", "A0 landscape"), or both
+    page_width_mm and page_height_mm. It is the size of ONE page: a spread is
+    two of them wide. In a photo album every page changes; otherwise only
+    page *page* (0-based, default the first).
+
+    Pictures and texts keep their place and size, measured from the top left
+    corner. Those that now go past an edge are listed in `off_page`;
+    bring_inside=True moves them inside the page instead.
+    Returns the updated page list as JSON.
+    """
+    args = ["set-page-size", poster_path]
+    if page_preset:
+        args += ["--preset", page_preset]
+    if page_width_mm is not None:
+        args += ["--width", str(page_width_mm)]
+    if page_height_mm is not None:
+        args += ["--height", str(page_height_mm)]
+    if page is not None:
+        args += ["--page", str(page)]
+    if bring_inside:
+        args += ["--bring-inside"]
+    return _poster_result(*_run_poster_op(args))
 
 
 @mcp.tool()
@@ -261,26 +290,25 @@ _POSTER_TEXT_STYLES = ("h1", "h2", "h3", "body", "caption")
 def add_poster_text(poster_path: str, html: str | None = None, style: str = "body",
                     x_mm: float | None = None, y_mm: float | None = None,
                     width_mm: float | None = None, height_mm: float | None = None,
-                    theta: float = 0.0, page: int | None = None) -> str:
-    """Add a freely positioned/rotated text box to a poster page — titles,
-    captions, labels floating on the page (as opposed to add_poster_image's
-    photos).
+                    theta: float = 0.0, page: int | None = None,
+                    font_size_pt: float | None = None) -> str:
+    """Add a text box that wraps to a poster page: titles, paragraphs, captions.
 
     *html* is the text content, either plain ('Poster Title') or simple HTML
-    for formatting, e.g. '<span style="font-size:36pt"><b>My Poster</b></span>'
-    or '<i>subtitle</i>'; leave it out to use the chosen *style*'s own
+    for formatting, e.g. 'Growth of <i>E. coli</i>' (a size stated there is in
+    points on the page too); leave it out to use the chosen *style*'s own
     placeholder wording (e.g. "Heading 1"). Leave x_mm/y_mm to center it on
     the page.
 
-    *style* is one of "h1" (biggest, a poster title), "h2", "h3", "body"
-    (default) or "caption" (smallest) — like a Markdown heading level, it
-    sets the box's default size as a *fraction of the page height* rather
-    than a fixed point size, so "h1" comes out proportionally just as big on
-    an A0 poster as on an A4 page. Overridden by width_mm/height_mm if given.
+    *width_mm*: where the lines wrap; the height follows the text. Without
+    it, the text stays on one line, up to the page's width less its margins.
+    *font_size_pt*: size in points as printed (A0 poster: about 24-36 for
+    the text, 70-120 for the title). Without it, *style* sets the size in proportion to
+    the page: "h1" (biggest, a poster title), "h2", "h3", "body" (default) or
+    "caption" (smallest).
+    *height_mm*, instead of a font size: the largest size that fits in it.
 
-    Unlike an image, the box has no crop; the box's aspect ratio always
-    matches what the text naturally lays out at (font scales with the box),
-    same as resizing it by a corner handle in the GUI.
+    A text past the edge of the page is listed in `off_page`.
 
     To change the wording afterwards, use remove_poster_image (it deletes by
     index regardless of shape kind, despite the name) and add a new text box
@@ -308,6 +336,8 @@ def add_poster_text(poster_path: str, html: str | None = None, style: str = "bod
         args += ["--width", str(width_mm)]
     if height_mm is not None:
         args += ["--height", str(height_mm)]
+    if font_size_pt is not None:
+        args += ["--font-size", str(font_size_pt)]
     if page is not None:
         args += ["--page", str(page)]
     return _poster_result(*_run_poster_op(args))
@@ -871,7 +901,8 @@ def build_poster_from_recipe(recipe_path: str) -> str:
     ``{grid: {columns: 3}}``-style options, or ``{layout: <name>}`` (see
     list_poster_layouts). Images may be ``{image, frame, caption, x_mm, y_mm,
     width_mm, height_mm, theta}``; text ``{html, style (h1..caption), x_mm,
-    y_mm, theta, width_mm}``. Unknown keys, missing files and empty globs are
+    y_mm, theta, width_mm (where it wraps), font_size_pt}``; ``page`` may be
+    "A0 landscape" or ``{width_mm, height_mm}``. Unknown keys, missing files and empty globs are
     errors reported before anything is written. Full reference:
     pyfigures/poster/poster_recipe.py and docs/poster.md.
     """

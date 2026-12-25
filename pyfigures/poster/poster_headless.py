@@ -9,9 +9,9 @@ Every subcommand loads (or creates) a PosterCanvas, applies one edit, saves
 the .pyfposter back to disk, and prints a single JSON object to stdout. On
 failure, "ERROR: ..." goes to stderr and the process exits 1.
 
-    python -m pyfigures.poster.poster_headless create <poster.pyfposter> [--page-width MM] [--page-height MM] [--preset A4|A3|A2|A1|A0]
+    python -m pyfigures.poster.poster_headless create <poster.pyfposter> [--page-width MM] [--page-height MM] [--preset A4|A3|A2|A1|A0|"A0 landscape"]
     python -m pyfigures.poster.poster_headless add-image <poster> <image> [--x MM] [--y MM] [--width MM] [--height MM] [--theta DEG] [--frame none|simple|polaroid] [--caption TEXT]
-    python -m pyfigures.poster.poster_headless add-text <poster> [<html>] [--style h1|h2|h3|body|caption] [--x MM] [--y MM] [--width MM] [--height MM] [--theta DEG]
+    python -m pyfigures.poster.poster_headless add-text <poster> [<html>] [--style h1|h2|h3|body|caption | --font-size PT | --height MM] [--x MM] [--y MM] [--width MM] [--theta DEG]
     python -m pyfigures.poster.poster_headless set-background <poster> <image> [--zoom N] [--pan-x 0..1] [--pan-y 0..1]
     python -m pyfigures.poster.poster_headless adjust-background <poster> [--zoom N] [--pan-x 0..1] [--pan-y 0..1] [--reset]
     python -m pyfigures.poster.poster_headless clear-background <poster>
@@ -44,6 +44,7 @@ file name) — same poster/image/text JSON shape either way.
     python -m pyfigures.poster.poster_headless duplicate-page <poster> <page>
     python -m pyfigures.poster.poster_headless move-page <poster> <from_index> <to_index>
     python -m pyfigures.poster.poster_headless set-page-kind <poster> <page> <kind>
+    python -m pyfigures.poster.poster_headless set-page-size <poster> (--preset "A0 landscape" | --width MM --height MM) [--bring-inside] [--page N]
     python -m pyfigures.poster.poster_headless render-album <poster> <out_path.pdf> [--dpi N]
 
 Photo albums: create-album makes a new photo album (a .pyfalbum with a
@@ -215,6 +216,7 @@ def _shape_dict(idx, shape):
             'theta': shape.theta,
             'group_id': shape.group_id,
             'style': shape.style,
+            'font_size_pt': shape.font_size_pt,      # None: a text of an old file, scaled to its box
         }
     return {
         'index': idx,
@@ -335,24 +337,42 @@ def op_add_text(args):
             raise ValueError('the text is empty')
     text = canvas.add_text(html=args.html, x_mm=args.x, y_mm=args.y,
                            theta=args.theta if args.theta is not None else 0.0,
-                           style=args.style or 'body')
-    if args.width is not None or args.height is not None:
-        # One side given: the other follows the text's own aspect ratio (the
-        # font scales with the box, so a box of the wrong shape would only
-        # add empty space around the text).
-        aspect = text.width_mm / text.height_mm
-        center = text.center_mm()
-        if args.width is not None and args.height is not None:
-            text.width_mm, text.height_mm = args.width, args.height
-        elif args.width is not None:
-            text.width_mm, text.height_mm = args.width, args.width / aspect
-        else:
-            text.width_mm, text.height_mm = args.height * aspect, args.height
-        if args.x is None or args.y is None:
-            text.set_center_mm(center.x(), center.y())
+                           style=args.style or 'body', width_mm=args.width,
+                           font_size_pt=args.font_size, height_mm=args.height)
     _save(canvas, args.poster)
     idx = canvas.shapes_to_draw.index(text)
-    return {'ok': True, **_shape_dict(idx, text)}
+    off = [(i, s) for i, s in canvas.off_page_shapes() if s is text]
+    return {'ok': True, **_shape_dict(idx, text), **_off_page(canvas, off)}
+
+
+def _off_page(canvas, items):
+    """What goes past the edge of its page ([(page index, shape)]), for the caller; {} if nothing."""
+    if not items:
+        return {}
+    past = canvas._overhangs()
+    return {'off_page': [{'page': i, 'index': canvas.pages[i].shapes_to_draw.index(s),
+                          'past_edge_mm': round(past[id(s)], 1)} for i, s in items],
+            'warning': f'{len(items)} item(s) go past the edge of the page and are cut off there'}
+
+
+def op_set_page_size(args):
+    _app = _make_app()  # noqa: F841 (must stay referenced)
+    if (args.width is None) != (args.height is None):
+        raise ValueError('give both a width and a height, or a page preset')
+    if args.preset and args.width is not None:
+        raise ValueError('give a page preset or a width and a height, not both')
+    if not args.preset and args.width is None:
+        raise ValueError('give a page preset (such as "A0 landscape") or a width and a height')
+    w, h = _preset_size(args.preset) if args.preset else (args.width, args.height)
+    canvas = _canvas_from(args.poster, page=args.page)
+    off = canvas.set_document_page_size_mm(w, h)
+    if args.bring_inside:
+        # also what an earlier call left past the edge
+        off = canvas.bring_onto_page([(i, s) for i, s in canvas.off_page_shapes()
+                                      if canvas.album_mode or i == canvas.current_page_index])
+    _save(canvas, args.poster)
+    return {'ok': True, 'pages': [_page_dict(i, p) for i, p in enumerate(canvas.pages)],
+            **_off_page(canvas, off)}
 
 
 def _bg_dict(bg):
@@ -854,9 +874,11 @@ def _main(argv=None) -> int:
     at.add_argument('--width', type=_finite, default=None)
     at.add_argument('--height', type=_finite, default=None)
     at.add_argument('--theta', type=_finite, default=None)
+    at.add_argument('--font-size', type=_finite, default=None, help='points on the page, instead of --style')
     at.add_argument('--style', choices=list(TEXT_STYLES), default='body',
-                    help='target box size as a fraction of the page height (h1=title-sized down '
-                         'to caption), overridden by --width/--height if given')
+                    help='font size in proportion to the page (h1=title-sized down to caption); '
+                         '--width is where the text wraps, --height (instead of a size) the '
+                         'height it must fit in')
     at.add_argument('--page', type=int, default=None, help=_PAGE_HELP)
 
     sb = sub.add_parser('set-background')
@@ -1011,6 +1033,15 @@ def _main(argv=None) -> int:
     spk.add_argument('page', type=int)
     spk.add_argument('kind')
 
+    sps = sub.add_parser('set-page-size')
+    sps.add_argument('poster')
+    sps.add_argument('--preset', default=None, help=', '.join(PAGE_PRESETS) + '; add " landscape" to turn it')
+    sps.add_argument('--width', type=_finite, default=None)
+    sps.add_argument('--height', type=_finite, default=None)
+    sps.add_argument('--bring-inside', action='store_true',
+                     help='move what would go past the edge inside the page')
+    sps.add_argument('--page', type=int, default=None, help=_PAGE_HELP)
+
     ra = sub.add_parser('render-album')
     ra.add_argument('poster')
     ra.add_argument('out')
@@ -1057,7 +1088,7 @@ def _main(argv=None) -> int:
         'fill-slot': op_fill_slot, 'ungroup': op_ungroup, 'render': op_render,
         'list-pages': op_list_pages, 'add-page': op_add_page, 'remove-page': op_remove_page,
         'duplicate-page': op_duplicate_page, 'move-page': op_move_page,
-        'set-page-kind': op_set_page_kind, 'render-album': op_render_album,
+        'set-page-kind': op_set_page_kind, 'set-page-size': op_set_page_size, 'render-album': op_render_album,
         'print-current-page': op_print_current_page, 'print-album': op_print_album,
         'export-source-data': op_export_source_data, 'export-web': op_export_web,
         'build': op_build,

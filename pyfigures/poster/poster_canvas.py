@@ -309,7 +309,8 @@ def _clone_shape(shape):
     if isinstance(shape, PosterText):
         return PosterText(html=shape.html, x_mm=shape.x_mm, y_mm=shape.y_mm,
                           width_mm=shape.width_mm, height_mm=shape.height_mm,
-                          theta=shape.theta, group_id=shape.group_id, style=shape.style)
+                          theta=shape.theta, group_id=shape.group_id, style=shape.style,
+                          font_size_pt=shape.font_size_pt)
     return PosterImage(path=shape.path, x_mm=shape.x_mm, y_mm=shape.y_mm,
                        width_mm=shape.width_mm, height_mm=shape.height_mm, theta=shape.theta,
                        frame=shape.frame, caption=shape.caption, group_id=shape.group_id,
@@ -1111,13 +1112,14 @@ class PosterCanvas(QWidget):
 
     def set_document_page_size_mm(self, width_mm, height_mm):
         """The size of ONE physical page, for the page-size picker: a spread is two of them
-        wide, and in an album (one book) every page changes together."""
+        wide, and in an album (one book) every page changes together. Nothing on the pages
+        moves: returns what now goes past an edge, [(page index, shape)] (see bring_onto_page)."""
         if not self.album_mode:
             w = width_mm * 2.0 if self.current_page.kind == 'spread' else width_mm
-            self.set_page_size_mm(w, height_mm)
-            return
+            return self.set_page_size_mm(w, height_mm)
         if width_mm <= 0 or height_mm <= 0:
             raise ValueError('page width and height must be positive')
+        before = self._overhangs()
         for page in self.pages:
             page.width_mm = width_mm * 2.0 if page.kind == 'spread' else width_mm
             page.height_mm = height_mm
@@ -1125,12 +1127,46 @@ class PosterCanvas(QWidget):
         self._resize_to_page()
         self.update()
         self._push_undo_checkpoint()
+        return self.off_page_shapes(before)
+
+    def _overhangs(self):
+        """{id(shape): mm it goes past the nearest crossed edge of its page}."""
+        out = {}
+        for page in self.pages:
+            for s in page.shapes_to_draw:
+                r = s.bounding_rect_mm()
+                out[id(s)] = max(-r.left(), -r.top(), r.right() - page.width_mm,
+                                 r.bottom() - page.height_mm, 0.0)
+        return out
+
+    def off_page_shapes(self, before=None):
+        """[(page index, shape)] going more than half a mm past an edge of their page;
+        with *before* (_overhangs), only those that went less far then."""
+        now, before = self._overhangs(), before or {}
+        return [(i, s) for i, page in enumerate(self.pages) for s in page.shapes_to_draw
+                if now[id(s)] > before.get(id(s), 0.0) + 0.5]
+
+    def bring_onto_page(self, items):
+        """Move each (page index, shape) just inside its page, at the same size. Returns
+        those too big to fit, put against the top left."""
+        for i, s in items:
+            page, r = self.pages[i], s.bounding_rect_mm()
+            s.move_by_mm(max(min(r.left(), page.width_mm - r.width()), 0.0) - r.left(),
+                         max(min(r.top(), page.height_mm - r.height()), 0.0) - r.top())
+        self.update()
+        if items:
+            self._push_undo_checkpoint()
+        off = {id(s) for _i, s in self.off_page_shapes()}
+        return [(i, s) for i, s in items if id(s) in off]
 
     def set_page_size_mm(self, width_mm, height_mm):
+        """Size of the current page; returns what now goes past an edge, as
+        set_document_page_size_mm."""
         if width_mm <= 0 or height_mm <= 0:
             raise ValueError('page width and height must be positive')
         if abs(width_mm - self.page_width_mm) < 1e-9 and abs(height_mm - self.page_height_mm) < 1e-9:
-            return
+            return []
+        before = self._overhangs()
         self.page_width_mm = width_mm
         self.page_height_mm = height_mm
         if len(self.pages) == 1 and self.pages[0].kind == 'single':
@@ -1143,6 +1179,7 @@ class PosterCanvas(QWidget):
         self._resize_to_page()
         self.update()
         self._push_undo_checkpoint()
+        return self.off_page_shapes(before)
 
     # ---- content management -------------------------------------------------
 
@@ -1199,14 +1236,50 @@ class PosterCanvas(QWidget):
         png = self.render_figure(pyf_path)
         return self.add_image(png, source_pyf=os.path.abspath(pyf_path), **kwargs)
 
-    def add_text(self, html=None, x_mm=None, y_mm=None, theta=0.0, style='body'):
-        from pyfigures.poster.poster_shapes import TEXT_STYLE_PRESETS
+    def style_font_size_pt(self, style):
+        """The point size of a text style on the current page."""
+        from pyfigures.poster.poster_shapes import style_font_size_pt
+        return style_font_size_pt(style, self._one_page_width_mm(), self.page_height_mm)
+
+    def _one_page_width_mm(self):
+        return self.page_width_mm / 2.0 if self.current_page.kind == 'spread' else self.page_width_mm
+
+    def add_text(self, html=None, x_mm=None, y_mm=None, theta=0.0, style='body',
+                 width_mm=None, font_size_pt=None, height_mm=None):
+        """A text box that wraps at *width_mm*, its height following the text.
+        No width: that of the text on one line, at most the page's less its
+        margins (room to type in for the *style*'s placeholder wording).
+        *font_size_pt*: points on the page, instead of the *style*'s size.
+        *height_mm*, instead of a size: the largest size that fits in it."""
+        from pyfigures.poster.poster_shapes import MAX_FONT_SIZE_PT, TEXT_STYLE_PRESETS
+        if font_size_pt is not None and height_mm is not None:
+            raise ValueError('give a font size or a height, not both: the height follows the text')
+        for name, value in (('width', width_mm), ('height', height_mm)):
+            if value is not None and value <= 0:
+                raise ValueError(f'the text {name} must be positive')
+        if font_size_pt is not None and not 1 <= font_size_pt <= MAX_FONT_SIZE_PT:
+            raise ValueError(f'the font size must be between 1 and {MAX_FONT_SIZE_PT} points '
+                             f'(got {font_size_pt:g})')
         resolved_style = style if style in TEXT_STYLE_PRESETS else 'body'
-        preset = TEXT_STYLE_PRESETS[resolved_style]
-        if html is None:
-            html = preset['default_html']
-        height_mm = self.page_height_mm * preset['height_frac']
-        text = PosterText(html=html, theta=theta, height_mm=height_mm, style=resolved_style)
+        one_page = self._one_page_width_mm()
+        margin = min(15.0, 0.07 * min(one_page, self.page_height_mm))
+        limit = one_page - 2.0 * margin
+        if x_mm is not None and y_mm is not None:
+            limit = max(min(limit, self.page_width_mm - margin - x_mm), min(limit, 20.0))
+        placeholder = html is None
+        if placeholder:
+            html = TEXT_STYLE_PRESETS[resolved_style]['default_html']
+        text = PosterText(html=html, theta=theta, width_mm=width_mm or limit,
+                          style=resolved_style if font_size_pt is None and height_mm is None else None,
+                          font_size_pt=font_size_pt or self.style_font_size_pt(resolved_style))
+        if height_mm is not None and not text.fit_height_mm(height_mm):
+            raise ValueError(f'the text does not fit in {height_mm:g} mm of height at '
+                             f'{text.width_mm:g} mm of width, even at 1 point')
+        if width_mm is None:
+            if not placeholder:
+                text.set_width_mm(min(text.one_line_width_mm(), limit))
+            elif resolved_style in ('body', 'caption'):
+                text.set_width_mm(limit / 2.0)
         if x_mm is not None and y_mm is not None:
             text.x_mm, text.y_mm = x_mm, y_mm
         else:
@@ -1224,9 +1297,20 @@ class PosterCanvas(QWidget):
         while the user is still typing."""
         from pyfigures.poster.poster_text_dialog import PosterTextDialog
         before = (shape.html, shape.width_mm, shape.height_mm, shape.style)
-        dlg = PosterTextDialog(shape, parent=self, on_change=self.update,
-                               page_height_mm=self.page_height_mm)
+
+        def changed():
+            if shape.wraps:                # its top left corner stays: nothing jumps
+                shape.refit_box()
+            self.update()
+        dlg = PosterTextDialog(shape, parent=self, on_change=changed,
+                               page_height_mm=self.page_height_mm,
+                               style_size=self.style_font_size_pt)
+        font, size = shape.doc.defaultFont(), shape.font_size_pt
         dlg.exec()
+        if shape.wraps:                    # the editor widget puts its own font on the document
+            if shape.font_size_pt != size:
+                font.setPointSizeF(shape.font_size_pt)
+            shape.doc.setDefaultFont(font)
         shape.refit_box()
         self.update()
         if (shape.html, shape.width_mm, shape.height_mm, shape.style) != before:
@@ -1407,9 +1491,11 @@ class PosterCanvas(QWidget):
             hx_px, hy_px = self._mm_to_px(hx_mm, hy_mm)
             if (QPointF(hx_px, hy_px) - pos_px).manhattanLength() <= ROTATE_HANDLE_RADIUS_PX * 2:
                 return 'rotate', self.selected
-            for corner, pt_mm in self.selected.corner_handles_mm().items():
+            for corner, pt_mm in self.selected.resize_handles_mm().items():
                 cx_px, cy_px = self._mm_to_px(pt_mm.x(), pt_mm.y())
-                if (QPointF(cx_px, cy_px) - pos_px).manhattanLength() <= RESIZE_HANDLE_SIZE_PX * 2:
+                # the sides of a short text are close: its middle still moves / edits it
+                reach = RESIZE_HANDLE_SIZE_PX * (1 if corner in ('l', 'r') else 2)
+                if (QPointF(cx_px, cy_px) - pos_px).manhattanLength() <= reach:
                     return f'resize_{corner}', self.selected
         for shape in reversed(self.shapes_to_draw):
             rect_mm = shape.bounding_rect_mm()
@@ -1485,7 +1571,9 @@ class PosterCanvas(QWidget):
                 'corner': corner,
                 'pivot': shape.center_mm(),
                 'theta0': shape.theta,
-                'anchor': _rect_corner(shape.unrotated_rect_mm(), _OPPOSITE_CORNER[corner]),
+                # a side (a text that wraps) is dragged from the top of the other one
+                'anchor': _rect_corner(shape.unrotated_rect_mm(),
+                                       _OPPOSITE_CORNER.get(corner, 'tl' if corner == 'r' else 'tr')),
                 'aspect0': (shape.width_mm / shape.height_mm) if shape.height_mm else 1.0,
                 'w0': shape.width_mm,
                 'h0': shape.height_mm,
@@ -1576,6 +1664,11 @@ class PosterCanvas(QWidget):
         corner = state['corner']
         point = _unrotate_point_mm(mouse_mm, state['pivot'], state['theta0'])
         anchor = state['anchor']
+        if corner in ('l', 'r'):
+            # a text that wraps: another width, never another font size
+            width = point.x() - anchor.x() if corner == 'r' else anchor.x() - point.x()
+            shape.set_width_mm(width, fixed='tl' if corner == 'r' else 'tr')
+            return
 
         # The anchor (opposite corner) never moves; the dragged corner is
         # clamped to stay at least the minimum size past it on each axis —
@@ -2065,7 +2158,7 @@ class PosterCanvas(QWidget):
         painter.setPen(QPen(QColor(30, 120, 255), 1))
         painter.setBrush(QBrush(Qt.white))
         half = RESIZE_HANDLE_SIZE_PX / 2.0
-        for pt_mm in shape.corner_handles_mm().values():
+        for pt_mm in shape.resize_handles_mm().values():
             px, py = mm_to_px(pt_mm.x(), pt_mm.y())
             painter.drawRect(QRectF(px - half, py - half, RESIZE_HANDLE_SIZE_PX, RESIZE_HANDLE_SIZE_PX))
 
@@ -2079,7 +2172,9 @@ class PosterCanvas(QWidget):
             font.setPointSizeF(8.0)
             painter.setFont(font)
             painter.setPen(QColor(90, 90, 90))
-            painter.drawText(QPointF(x0, y1 + 14), 'Drag a corner to resize (double-click to edit text)')
+            painter.drawText(QPointF(x0, y1 + 14),
+                             'Drag a side: width; double-click: text and size'
+                             if shape.wraps else 'Drag a corner to resize (double-click to edit text)')
         elif not shape.is_template:
             font = painter.font()
             font.setPointSizeF(8.0)
@@ -2138,6 +2233,10 @@ class PosterCanvas(QWidget):
             dpi = self.get_dpi()
             if dpi is None:
                 return False
+        if filetype == 'svg':
+            # vectors have no resolution, but Qt sizes the letters of a text with the
+            # generator's: at 300 dpi the texts of old posters came out 3 times too big
+            dpi = 96
         px_per_mm = dpi / 25.4
         mm_to_px = _MmToPx(scale=px_per_mm, origin=QPointF(0.0, 0.0))
         page_w_px = int(round(self.page_width_mm * px_per_mm))
@@ -2154,7 +2253,8 @@ class PosterCanvas(QWidget):
             # page as 437 mm at 150 dpi)
             generator.setResolution(int(round(dpi)))
             generator.setSize(QSize(page_w_px, page_h_px))
-            generator.setViewBox(QRectF(0, 0, page_w_px, page_h_px))
+            page_mm = self.page_width_mm, self.page_height_mm
+            generator.setViewBox(QRectF(0, 0, page_mm[0] * px_per_mm, page_mm[1] * px_per_mm))
             if title:
                 generator.setTitle(title)
             if description:
@@ -2168,6 +2268,9 @@ class PosterCanvas(QWidget):
                 painter.end()
                 svg_text = bytes(svg_buffer.data()).decode('utf-8')
                 svg_buffer.close()
+                # the exact size: Qt's is rounded to whole pixels
+                svg_text = re.sub(r'<svg width="[\d.]+mm" height="[\d.]+mm"',
+                                  '<svg width="%gmm" height="%gmm"' % page_mm, svg_text, count=1)
                 # figures drawn as placeholders: put their own SVG in (real text)
                 if getattr(self, '_svg_embeds', None):
                     svg_text = embed_svg_figures(svg_text, self._svg_embeds)

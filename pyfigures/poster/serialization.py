@@ -23,6 +23,9 @@ from pyfigures.poster.poster_shapes import (
 ROOT_TAG = 'PosterDocument'
 ALBUM_ROOT_TAG = 'PosterAlbum'
 FORMAT_VERSION = '1'
+# written only when the document holds a text that wraps: a PyFigures that does not know
+# them would squeeze the text into its box and drop its size at the next save
+WRAPPED_TEXT_VERSION = '2'
 
 # Every file reference (image, background, source .pyf) is written twice:
 # `path` (absolute, as before) and `rel_path` (relative to the document's own
@@ -123,6 +126,8 @@ def _write_page_shapes(parent_elem, background, shapes_to_draw, doc_dir=None):
                 text_attrs['group_id'] = shape.group_id
             if getattr(shape, 'style', None):
                 text_attrs['style'] = shape.style
+            if shape.wraps:               # absent = a text of an old file, scaled to its box
+                text_attrs['font_size_pt'] = repr(shape.font_size_pt)
             ET.SubElement(parent_elem, 'Text', text_attrs).text = shape.html
             continue
         attrs = {
@@ -181,6 +186,7 @@ def _read_page_shapes(parent_elem, doc_dir=None):
                 theta=float(child.get('theta', 0.0)),
                 group_id=child.get('group_id'),
                 style=child.get('style'),
+                font_size_pt=float(child.get('font_size_pt')) if child.get('font_size_pt') else None,
             ))
         elif child.tag == 'Image':
             path = child.get('path')
@@ -210,9 +216,14 @@ def _doc_dir(path):
     return os.path.dirname(os.path.abspath(os.fspath(path)))
 
 
+def _version_for(pages):
+    wrapped = any(isinstance(s, PosterText) and s.wraps for p in pages for s in p.shapes_to_draw)
+    return WRAPPED_TEXT_VERSION if wrapped else FORMAT_VERSION
+
+
 def save_poster(canvas, path):
     root = ET.Element(ROOT_TAG, {
-        'version': FORMAT_VERSION,
+        'version': _version_for([canvas]),
         'page_width_mm': repr(canvas.page_width_mm),
         'page_height_mm': repr(canvas.page_height_mm),
     })
@@ -231,9 +242,9 @@ def _check_version(root, path):
         found = int(str(root.get('version', FORMAT_VERSION)).split('.')[0])
     except ValueError:
         found = int(FORMAT_VERSION)
-    if found > int(FORMAT_VERSION):
+    if found > int(WRAPPED_TEXT_VERSION):
         raise ValueError(f'{os.path.basename(str(path))} was saved by a newer PyFigures (format '
-                         f'{found}, this one reads up to {FORMAT_VERSION}): update PyFigures to open '
+                         f'{found}, this one reads up to {WRAPPED_TEXT_VERSION}): update PyFigures to open '
                          f'it; opening it here would lose what this version does not know')
 
 
@@ -251,7 +262,7 @@ def load_poster(canvas, path):
 
 def save_album(canvas, path):
     root = ET.Element(ALBUM_ROOT_TAG, {
-        'version': FORMAT_VERSION,
+        'version': _version_for(canvas.pages),
         'album_mode': '1' if getattr(canvas, 'album_mode', False) else '0',
         'current_page_index': str(getattr(canvas, 'current_page_index', 0)),
     })
