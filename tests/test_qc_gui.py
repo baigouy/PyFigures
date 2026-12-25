@@ -140,6 +140,9 @@ def test_apply_journal_guidelines_runs(gui, monkeypatch):
     monkeypatch.setattr(pfgui._JournalDialog, "values", lambda self: {
         "journal": "nature", "column": "single", "min_dpi": 300,
         "min_font_pt": 7.0, "add_panel_labels": True})
+    # without Arial (Linux) it says which font is used instead, and waits for the OK
+    from qtpy.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
     gui.apply_journal_guidelines_action()  # grouped figure -> should succeed
     assert _images(gui)
 
