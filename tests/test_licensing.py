@@ -34,6 +34,30 @@ def _collect():
     return mod
 
 
+def test_a_source_whose_address_is_gone_comes_from_an_earlier_release(monkeypatch, tmp_path):
+    """bwlame's repository disappeared: 0.2.34 was built but could not be published."""
+    import hashlib
+    import io
+    C = _collect()
+    url, (archive, member, _sha) = next(iter(C.GONE.items()))
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        info = tarfile.TarInfo(member)
+        info.size = 5
+        tar.addfile(info, io.BytesIO(b"lame!"))
+    asked = []
+    monkeypatch.setattr(C, "_get", lambda u, **k: asked.append(u) or buf.getvalue())
+    manifest = tmp_path / "sources.json"
+    manifest.write_text(json.dumps([{"name": "bwlame", "version": "", "license": "", "source": url, "group": "ffmpeg"}]))
+    with pytest.raises(SystemExit):                       # not the same file: never published as it
+        C.sources(str(tmp_path / "bad"), [str(manifest)])
+    monkeypatch.setitem(C.GONE, url, (archive, member, hashlib.sha256(b"lame!").hexdigest()))
+    C.sources(str(tmp_path / "good"), [str(manifest)])
+    with tarfile.open(tmp_path / "good" / "corresponding-source-ffmpeg.tar") as tar:
+        assert tar.extractfile("ffmpeg/v4.1.0.tar.gz").read() == b"lame!"
+    assert set(asked) == {archive}
+
+
 def test_gnu_texts_fall_back_to_spdx_when_gnu_org_times_out(monkeypatch):
     C = _collect()
     asked = []

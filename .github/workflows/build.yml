@@ -6,9 +6,19 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    # publish the apps an earlier run built (its release step failed, 2026-12-25), nothing rebuilt:
+    # gh workflow run build.yml -f run_id=<that run> -f tag=v0.2.34
+    inputs:
+      run_id:
+        description: Run whose apps are published (empty = build them)
+        default: ''
+      tag:
+        description: Tag of that release
+        default: ''
 
 jobs:
   build:
+    if: ${{ !inputs.run_id }}
     strategy:
       fail-fast: false
       matrix:
@@ -254,10 +264,13 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      ${{ !cancelled() && ((inputs.run_id && startsWith(inputs.tag, 'v'))
+      || (needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/'))) }}
 
     permissions:
       contents: write
+      actions: read      # the apps of another run
 
     steps:
       - name: Checkout repository
@@ -268,12 +281,16 @@ jobs:
         with:
           pattern: PyFigures-*
           path: artifacts
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Download the source manifests
         uses: actions/download-artifact@v4
         with:
           pattern: sources-*
           path: manifests
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       # GPLv3 section 6(d): the corresponding source is offered from the same
       # place as the executables — every bundled component's source archive
@@ -284,6 +301,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             artifacts/**/*
             corresponding-source/*.tar
@@ -295,9 +313,9 @@ jobs:
 
             | | Windows | macOS (Apple Silicon) | macOS (Intel) | Linux |
             |---|---|---|---|---|
-            | **1. PyFigures MCP Edition** (recommended with an AI app) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-MCP-Edition-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-MCP-Edition-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-MCP-Edition-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-MCP-Edition-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-MCP-Edition-Linux-x86_64.tar.gz) |
-            | **2. PyFigures** (with the AI chat sidebar) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-Linux-x86_64.tar.gz) |
-            | **3. PyFigures NoAI** (no AI at all) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-NoAI-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-NoAI-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-NoAI-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-NoAI-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/PyFigures-NoAI-Linux-x86_64.tar.gz) |
+            | **1. PyFigures MCP Edition** (recommended with an AI app) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-MCP-Edition-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-MCP-Edition-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-MCP-Edition-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-MCP-Edition-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-MCP-Edition-Linux-x86_64.tar.gz) |
+            | **2. PyFigures** (with the AI chat sidebar) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-Linux-x86_64.tar.gz) |
+            | **3. PyFigures NoAI** (no AI at all) | [zip](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-NoAI-Windows.zip) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-NoAI-macOS-AppleSilicon.dmg) | [dmg](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-NoAI-macOS-Intel.dmg) | [AppImage](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-NoAI-Linux-x86_64.AppImage) · [tar.gz](https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}/PyFigures-NoAI-Linux-x86_64.tar.gz) |
 
             **1. PyFigures MCP Edition**: for working from an AI app you already use (Mistral Vibe, Claude, Codex, LM Studio, Hermes Agent…) through MCP. It opens without the chat sidebar, shares the open figure with those apps, and at first launch opens Tools → MCP server… to register PyFigures with them (one click each). The AI app then edits the figure in the window, live, one undo step per change. See docs/MCP_SERVER.md.
 
