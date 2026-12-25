@@ -438,7 +438,7 @@ sheet are ignored and numbers typed as text are read as numbers:
 | Key | Values (default) | Meaning |
 |---|---|---|
 | `plot` | path to a CSV | The data (formats below). |
-| `kind` | `auto` (default), `bar`, `box`, `violin`, `scatter`, `grouped`, `split_violin`, `paired`, `line` | Chart type. `line`: a time course / dose response, mean ± error of each group across x (columns: group, x, value), two-way ANOVA. `paired`: repeated measures (one row per subject, one column per condition), a line per subject, paired t-test / Wilcoxon or repeated-measures ANOVA / Friedman. `split_violin`: two conditions (e.g. sex) as the two halves of each violin, a legend naming them, each pair tested and the two-way ANOVA under the plot (a two-factor table with a two-level factor). `auto` picks the one that shows the data best: `grouped` for a two-factor table, `scatter` for an x / y series (columns named x / y, time…, in different units, or an increasing first column), else by the points per group: `bar` under 5, `box` 5-19, `violin` 20 or more. The build says which it chose. |
+| `kind` | `auto` (default), `bar`, `box`, `violin`, `scatter`, `grouped`, `split_violin`, `paired`, `line`, `survival`, `volcano`, `roc` | Chart type. `line`: a time course / dose response, mean ± error of each group across x (columns: group, x, value), two-way ANOVA. `paired`: repeated measures (one row per subject, one column per condition), a line per subject, paired t-test / Wilcoxon or repeated-measures ANOVA / Friedman. `split_violin`: two conditions (e.g. sex) as the two halves of each violin, a legend naming them, each pair tested and the two-way ANOVA under the plot (a two-factor table with a two-level factor). `auto` picks the one that shows the data best: `grouped` for a two-factor table, `scatter` for an x / y series (columns named x / y, time…, in different units, or an increasing first column), else by the points per group: `bar` under 5, `box` 5-19, `violin` 20 or more. The build says which it chose. |
 | `error` | `sd` (default, as journals prefer), `sem`, `ci95`, `none` | Error bars for `bar` / `grouped`. |
 | `ylabel`, `xlabel`, `title` | text | Axis labels / title. |
 | `stats_mode` | `auto` (default), `parametric`, `nonparametric` | Test family. `auto` picks by a normality check. |
@@ -461,6 +461,10 @@ sheet are ignored and numbers typed as text are read as numbers:
 | `y2` | mapping | A second measure on a right-hand axis: `{csv: weights.csv, columns: [group, weight], kind: line, label: "Weight (g)"}`; `kind` is `line`, `points` or `bar`. |
 | `percent`, `bins`, `cmap` | bool; number; colormap | Stacked bars as % of each bar; histogram bin count; heatmap colours. |
 | `subject` | column name | The animal / patient column: its means are the replicates (tests on them, a SuperPlot, plus a mixed model). |
+| `paired` | `true` / `false` | With `subject`: the same animals are in every group, so their means are compared with a paired / repeated-measures test and joined by lines. Never automatic. |
+| `effect_size` | `true` / `false` | The caption's statistics also give the effect sizes with 95 % CI (difference of means, Hedges' g, ω²). |
+| `risk_table` | `true` / `false` | `kind: survival` (columns: group, time, event 1 / 0): the numbers at risk under the axis. |
+| `fc_threshold`, `p_threshold`, `point_labels` | numbers; number, list or `none` | `kind: volcano` (columns: name, log2 fold change, p): the thresholds (1 and 0.05) and the features named (the 10 most significant). `kind: roc` (columns: class, score, ...) takes `control`, the negative class. |
 | `xtick_rotation` | degrees | Tilted group names when they overlap, anticlockwise: `45` rises "/" (rotated left), `-45` falls "\" (rotated right). |
 | `rename` | mapping | The name a group shows (`{mutA: mutant A}`): axis, legend and statistics; the table is unchanged. |
 | `show_points` | `true` / `false` | `false`: no individual points on bar, box and violin plots. |

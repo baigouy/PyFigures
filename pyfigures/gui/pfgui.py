@@ -29,6 +29,8 @@ from pyfigures.gui import row_letters as _row_letters
 _row_letters.install_gui_params_fields()   # letter_layout survives reopen / undo
 from pyfigures import connectors as _connectors
 _connectors.install()      # sticky connectors, insets that follow their ROI
+from pyfigures import annotation_hooks as _annotation_hooks
+_annotation_hooks.install()      # turned texts stay turned, time stamps follow the frame shown
 from batoolset.drawings.shapes.Position import Position
 from batoolset.drawings.shapes.serializablefont import SerializableQFont
 from batoolset.lists.tools import find_all_objects_of_type, find_first_index, find_first_object_of_type, \
@@ -860,6 +862,7 @@ class EZFIG_GUI(QMainWindow):
         # file-state tracking (must exist before initUI sets the window title)
         self.current_file = None
         self._dirty = False
+        self._headless = headless
 
         self.row_or_col_assembly_widget()  # the widget that contain the row or col panels
         self.initUI()
@@ -958,6 +961,10 @@ class EZFIG_GUI(QMainWindow):
         if True: # this takes even more memory as of now but I should be able to improve that in the future
             ImageCentralStore.init() # force in mem store to speed up the process
 
+        # recovery copies of unsaved work, offered after a crash (not in headless windows)
+        from pyfigures.gui import autosave as _autosave
+        _autosave.install(self)
+
         # Install the event filter on the central widget
         # self.event_filter = WheelEventFilter()
         # self.installEventFilter(self.event_filter)
@@ -970,6 +977,7 @@ class EZFIG_GUI(QMainWindow):
         self.counter = 0
         self.last_called_state = None
         self.current_file = None
+        self._recovered_from = None      # the file a recovered figure comes from ('' if none)
 
         # remove the undo files of the previous session before dropping the reference
         if getattr(self, 'temp_dir', None) is not None:
@@ -1342,6 +1350,18 @@ class EZFIG_GUI(QMainWindow):
         file_menu.addAction(open_action)
         open_action.triggered.connect(lambda: self.open_figure(append=False))  # replace (same as toolbar)
 
+        from pyfigures.gui import recent_figures as _recent_figures
+        recent_menu = file_menu.addMenu('Open recent')
+        recent_menu.setToolTip('The last 10 figures opened or saved')
+        _recent_figures.fill(recent_menu, self.open_recent_figure)
+        recent_menu.aboutToShow.connect(lambda: _recent_figures.fill(recent_menu, self.open_recent_figure))
+
+        recover_action = QAction('Recover unsaved figure…', self)
+        recover_action.setToolTip('Work that was not saved when PyFigures or the computer stopped: a copy '
+                                  'of an unsaved figure is kept every 2 minutes')
+        file_menu.addAction(recover_action)
+        recover_action.triggered.connect(lambda _checked=False: self.recover_unsaved_figure())
+
         merge_action = QAction('Merge into current figure…', self)
         merge_action.setToolTip('Append the contents of another .pyf into the current figure')
         file_menu.addAction(merge_action)
@@ -1588,6 +1608,16 @@ class EZFIG_GUI(QMainWindow):
         duplicate_selection = QAction("Duplicate Selection", self)
         edit_menu.addAction(duplicate_selection)
         duplicate_selection.triggered.connect(self.paint.EZFIG_panel.duplicate)
+        from pyfigures.gui import clipboard_pictures as _clipboard_pictures
+        for text, tip, copy in (
+                ('Copy figure as image', 'The whole figure at 300 dpi, as exported, to paste in an e-mail, a slide '
+                                         'or a document', _clipboard_pictures.copy_figure),
+                ('Copy panel as image', 'The selected panel (or row, or group) at 300 dpi, as exported, to paste '
+                                        'in another program', _clipboard_pictures.copy_panel)):
+            act = QAction(text, self)
+            act.setToolTip(tip)
+            edit_menu.addAction(act)
+            act.triggered.connect(lambda _checked=False, f=copy: f(self))
         arrange_rows = QAction("Arrange all images in rows…", self)
         arrange_rows.setToolTip("Regroup every image into rows, in reading order (letters keep their order): "
                                 "the same number per row (3) or one number per row (3-2-2-2)")
@@ -1695,6 +1725,18 @@ class EZFIG_GUI(QMainWindow):
                                         "a single one, double-click it)")
         annots.addAction(scale_bar_all_action)
         scale_bar_all_action.triggered.connect(self.add_scale_bar_all)
+        from pyfigures.gui import image_tools as _image_tools
+        for text, tip, slot in (
+                ("Same scale for panels…", "Show image panels at the same magnification (the same µm per mm on the "
+                 "page) by cropping them; it says what each one loses", _image_tools.same_scale),
+                ("Time stamps on time-lapse panels…", "Write the time of the frame shown in a corner of each "
+                 "time-lapse panel: 0 min, 5 min, 10 min…", _image_tools.time_stamps),
+                ("Blot / gel labels on selected panel…", "Lane names above the bands and size markers (kDa) with "
+                 "ticks at the left of the selected blot or gel", _image_tools.blot_labels)):
+            act = QAction(text, self)
+            act.setToolTip(tip)
+            annots.addAction(act)
+            act.triggered.connect(lambda _checked=False, f=slot: f(self))
 
         zoom_callout_action = QAction("Add zoom callout to selected panel…", self)
         zoom_callout_action.setToolTip('Box a region of the selected image and show it magnified '
@@ -2278,7 +2320,8 @@ class EZFIG_GUI(QMainWindow):
 
         shortcuts = [
             ("" + self.ctrl_key + "+D", "Duplicate selection"),
-            ("" + self.ctrl_key + "+V", "Paste files copied in the file manager, else duplicate selection"),
+            ("" + self.ctrl_key + "+V", "Paste files copied in the file manager or a copied picture "
+                                          "(screenshot), else duplicate selection"),
             ("" + self.ctrl_key + "+S", "Save"),
             # ("Ctrl+T", "Test function"),
             ("" + self.ctrl_key + "+Z", "Undo"),
@@ -2745,10 +2788,14 @@ class EZFIG_GUI(QMainWindow):
 
     def paste(self):
         """Ctrl+V: files copied in the file manager are added as if dropped in the middle
-        of the figure (it always duplicated the selection); otherwise as Ctrl+D."""
+        of the figure (it always duplicated the selection), a copied picture (a screenshot)
+        as a new panel; otherwise as Ctrl+D."""
         from qtpy.QtGui import QDropEvent
         mime = QApplication.clipboard().mimeData()
         if mime is None or not any(u.isLocalFile() and os.path.exists(u.toLocalFile()) for u in mime.urls()):
+            from pyfigures.gui.clipboard_pictures import paste_picture
+            if paste_picture(self, mime):
+                return
             return self.paint.EZFIG_panel.duplicate_sel()
         view = self.paint.scrollArea.viewport()
         middle = view.mapTo(self, view.rect().center())
@@ -3904,6 +3951,9 @@ class EZFIG_GUI(QMainWindow):
         """Reflect the current file and unsaved-changes state in the title bar."""
         try:
             name = os.path.basename(self.current_file) if self.current_file else 'Untitled'
+            recovered = getattr(self, '_recovered_from', None)
+            if recovered is not None and not self.current_file:
+                name = f'{os.path.basename(recovered) or name} (recovered)'
             marker = ' •' if getattr(self, '_dirty', False) else ''
             self.setWindowTitle(f'{name}{marker} — {__NAME__} v{__VERSION__}')
         except Exception:
@@ -3927,6 +3977,8 @@ class EZFIG_GUI(QMainWindow):
         state, file = getattr(self, 'last_called_state', None), getattr(self, 'current_file', None)
         self._saved_state = state if state and file and _same_file_content(state, file) else None
         self._update_window_title()
+        from pyfigures.gui import autosave as _autosave
+        _autosave.figure_clean(self)     # no recovery copy needed any more; File > Open recent
 
     def _mark_after_undo(self):
         state = self.last_called_state
@@ -4001,6 +4053,20 @@ class EZFIG_GUI(QMainWindow):
         if not append and not self._maybe_save_before_discard('opening another figure'):
             return
         self.reload_state(path_to_xml_file=None, append=append)
+
+    def open_recent_figure(self, path):
+        """File > Open recent: as File > Open, the file being known."""
+        if not os.path.isfile(path):
+            QMessageBox.information(self, 'Open recent', f'This figure is not there any more:\n{path}')
+            return False
+        if not self._maybe_save_before_discard('opening another figure'):
+            return False
+        self._start_pyf_loader([path], append=False, reset_undo=True)
+        return True
+
+    def recover_unsaved_figure(self):
+        from pyfigures.gui import autosave
+        return autosave.offer(self)
 
     def _become_figure(self, path):
         """The canvas now shows the file *path*: Save writes to it, and Undo starts here
@@ -4311,6 +4377,8 @@ class EZFIG_GUI(QMainWindow):
         if not self._maybe_save_before_discard('quitting'):
             event.ignore()
             return
+        from pyfigures.gui import autosave as _autosave
+        _autosave.closed(self)           # saved or given up on purpose: its recovery copies go
 
         try:
             # Close the ColorAssistant if it exists
@@ -6637,6 +6705,16 @@ class EZFIG_GUI(QMainWindow):
         widgets['control'] = line(11, 'Compare with (control):', spec.get('control'), 'every pair')
         widgets['facet'] = line(12, 'One plot per value of:', spec.get('facet'), 'a column, e.g. day')
         widgets['where'] = line(13, 'Only the rows where:', spec.get('where'), "e.g. day == 14")
+        widgets['columns'] = line(14, 'Columns used:', ', '.join(spec.get('columns') or []), 'the whole table')
+        widgets['columns'].setToolTip('In this order. bar, box, violin: group, value; survival: group, time, event '
+                                      '(1 = happened, 0 = censored); volcano: name, log2 fold change, p-value; '
+                                      'roc: true class, score')
+        widgets['subject'] = line(15, 'Several values per:', spec.get('subject'), 'a column, e.g. animal')
+        widgets['subject'].setToolTip("The column naming the animal each value comes from: the test compares the "
+                                      "animals' means, not the cells")
+        widgets['paired'] = check(16, 'The same animals are in every group (paired test)', spec.get('paired'))
+        widgets['effect_size'] = check(17, 'Effect sizes with 95% CI in the caption', spec.get('effect_size'))
+        widgets['risk_table'] = check(18, 'Numbers at risk under the axis (survival)', spec.get('risk_table'))
         cd = CustomDialog(title="Plot settings", message="Change the data plot (empty = the default)",
                           main_widget=frame, options=['Ok', 'Cancel'], parent=self, auto_adjust=True)
         if cd.exec_() != QDialog.Accepted:
@@ -6650,7 +6728,10 @@ class EZFIG_GUI(QMainWindow):
                'show_n': widgets['show_n'].isChecked(), 'show_mean': widgets['show_mean'].isChecked(),
                'p_format': 'p' if widgets['p_values'].isChecked() else 'stars',
                'control': widgets['control'].text().strip(), 'facet': widgets['facet'].text().strip(),
-               'where': widgets['where'].text().strip()}
+               'where': widgets['where'].text().strip(), 'subject': widgets['subject'].text().strip(),
+               **{k: widgets[k].isChecked() for k in ('paired', 'effect_size', 'risk_table')}}
+        if widgets['columns'].text().strip() != ', '.join(spec.get('columns') or []):
+            new['columns'] = [c.strip() for c in widgets['columns'].text().split(',') if c.strip()]
         ylabel = widgets['ylabel'].text().strip()
         if ylabel != (spec.get('ylabel') or ''):
             new['ylabel'] = ylabel or 'auto'
@@ -6659,8 +6740,9 @@ class EZFIG_GUI(QMainWindow):
                'show_n': bool(spec.get('show_n')), 'show_mean': bool(spec.get('show_mean')),
                'p_format': spec.get('p_format') or 'stars', 'control': spec.get('control') or '',
                'facet': spec.get('facet') or '', 'where': spec.get('where') or '', 'title': spec.get('title') or '',
-               'kind': spec['kind'], 'error': spec.get('error') or 'sd'}
-        changed = {k: v for k, v in new.items() if k == 'ylabel' or v != old.get(k)}
+               'kind': spec['kind'], 'error': spec.get('error') or 'sd', 'subject': spec.get('subject') or '',
+               **{k: bool(spec.get(k)) for k in ('paired', 'effect_size', 'risk_table')}}
+        changed = {k: v for k, v in new.items() if k in ('ylabel', 'columns') or v != old.get(k)}
         if not changed:
             return None
         from pyfigures.mcp_server import edit_data_plot
@@ -6978,11 +7060,15 @@ class EZFIG_GUI(QMainWindow):
         grid = QGridLayout(frame)
         grid.addWidget(QLabel('Plot type:', frame), 0, 0)
         kind_combo = QComboBox(frame)
-        kind_combo.addItems(['auto', 'bar', 'box', 'violin', 'scatter', 'grouped', 'split_violin', 'paired', 'line'])
+        kind_combo.addItems(['auto', 'bar', 'box', 'violin', 'scatter', 'grouped', 'split_violin', 'paired', 'line',
+                             'survival', 'volcano', 'roc'])
         kind_combo.setToolTip('auto: the plot that shows the data best: grouped for two factors, scatter for '
                               'an x / y series, else bar (under 5 points per group), box (5-19) or violin (20+).\n'
                               'split_violin: two conditions (e.g. sex) as the two halves of each violin '
-                              '(a table factorA, factorB, value with a two-level factor)')
+                              '(a table factorA, factorB, value with a two-level factor)\n'
+                              'survival: Kaplan-Meier curves and log-rank test (one row per animal: time, event)\n'
+                              'volcano: fold change against p-value (one row per gene)\n'
+                              'roc: how well a score tells two classes apart, with its AUC')
         grid.addWidget(kind_combo, 0, 1)
 
         grid.addWidget(QLabel('Error bars:', frame), 1, 0)
@@ -7133,6 +7219,10 @@ class EZFIG_GUI(QMainWindow):
         for w in (facet_combo, facet_panels_cb, where_edit, skip_spin):
             more_lay.addWidget(w)
         grid.addWidget(more_row, 13, 1)
+        # the animals, effect sizes, and the columns of survival / volcano / ROC plots
+        from pyfigures.gui.plot_statistics_options import PlotStatisticsOptions
+        stats_options = PlotStatisticsOptions(frame, kind_combo)
+        grid.addWidget(stats_options, 14, 0, 1, 2)
 
         def _fill_columns(*_):
             table = csv_path + (('::' + sheet_combo.currentText()) if sheet_combo is not None
@@ -7144,8 +7234,9 @@ class EZFIG_GUI(QMainWindow):
                 factors = [f['column'] for f in table_factors(df)]
                 numbers = [str(c) for c in df.columns if str(c) not in factors
                            and df[c].dtype.kind in 'if']
+                every = [str(c) for c in df.columns]
             except Exception:
-                factors, numbers = [], []
+                factors, numbers, every = [], [], []
             for combo, first, items in ((x_combo, 'x: whole table', factors), (split_combo, 'split / colour: none',
                                                                                  factors),
                                         (value_combo, 'value: -', numbers), (facet_combo, 'facets: none', factors)):
@@ -7155,6 +7246,7 @@ class EZFIG_GUI(QMainWindow):
                 combo.addItems(items)
                 combo.blockSignals(False)
             cols_row.setEnabled(bool(factors and numbers))
+            stats_options.set_columns(every)
         _fill_columns()
         if sheet_combo is not None:
             sheet_combo.currentIndexChanged.connect(_fill_columns)
@@ -7206,7 +7298,8 @@ class EZFIG_GUI(QMainWindow):
                 QMessageBox.warning(self, 'Not added', bad + '.')
                 return None
             kind = kind_combo.currentText()
-            columns = _chosen_columns()
+            more = stats_options.arguments()
+            columns = more.pop('columns', None) or _chosen_columns()
             chosen = _chosen_table()
             if kind == 'auto':
                 from pyfigures.mcp_tools.content import _auto_kind
@@ -7222,6 +7315,18 @@ class EZFIG_GUI(QMainWindow):
                 QMessageBox.warning(self, 'Not added', (bad or bad2 or bad3) + '.')
                 return None
             layout = _chosen_layout()
+            if more or kind in ('survival', 'volcano', 'roc'):
+                from pyfigures.mcp_tools.content import _plot_layout, _plot_subject, _plot_table_error, _sel
+                read = {'columns': columns, 'where': where, 'skip_rows': chosen.get('skip_rows')}
+                subject = more.pop('subject', None)
+                bad = _plot_subject(kind, columns) if subject else ''
+                if not bad:
+                    more, bad = _plot_layout(kind, table, more, **read)
+                bad = bad or _plot_table_error(kind, table, _sel({**read, 'subject': subject}), more, facets.get('facet'))
+                if bad:
+                    QMessageBox.warning(self, 'Not added', bad + '.')
+                    return None
+                layout.update(more, **({'subject': subject} if subject else {}))
             if columns:
                 layout['columns'] = columns
             if where:
@@ -7243,7 +7348,8 @@ class EZFIG_GUI(QMainWindow):
                 entry, _note, _warn = data_plot_stats_entry(table, kind, only_sig_cb.isChecked(),
                                                             stats_combo.currentText(), columns=columns,
                                                             where=where, skip_rows=chosen.get('skip_rows'),
-                                                            facet=facets.get('facet'))
+                                                            facet=facets.get('facet'),
+                                                            **{k: layout.get(k) for k in ('subject', 'paired', 'control')})
                 if entry:
                     # recorded once the panel is really added (the drop menu can still be
                     # cancelled); kept off the panel, whose attributes are saved
@@ -7253,6 +7359,8 @@ class EZFIG_GUI(QMainWindow):
             return img2d
 
         from pyfigures.mcp_server import add_data_plot
+        more = stats_options.arguments()
+        chosen_columns = more.pop('columns', None) or _chosen_columns()
         self._run_mcp_mutation(
             add_data_plot,
             "Added a data-plot panel — drag it into place.",
@@ -7268,10 +7376,11 @@ class EZFIG_GUI(QMainWindow):
             label=label_edit.text().strip() or None,
             latex=latex_cb.isChecked(),
             sheet=sheet_combo.currentText() if sheet_combo is not None else None,
-            columns=_chosen_columns(),
+            columns=chosen_columns,
             show_points=None if points_cb.isChecked() else False,
             **_chosen_layout(),
             **_chosen_table(),
+            **more,
         )
 
     # ------------------------------------------------------------------
@@ -9261,7 +9370,8 @@ class EZFIG_GUI(QMainWindow):
         if not file:
             # Save As starts in the folder of the figure's own file, its name filled in
             # (it opened in the home folder, 2026-11-12)
-            start = self.current_file if self.current_file else os.path.expanduser('~')
+            # (a recovered figure: the file it comes from, replaced only if the person agrees)
+            start = self.current_file or getattr(self, '_recovered_from', None) or os.path.expanduser('~')
             file = saveFileDialog(parent_window=self, path=start,
                                   extensions="Supported Files (*.pyf);;All Files (*)",
                                   default_ext='.pyf')

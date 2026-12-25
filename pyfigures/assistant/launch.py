@@ -50,6 +50,7 @@ def shareable_window(window):
     new.current_index = window.current_index
     new.counter = getattr(window, 'counter', 0)
     new.current_file = window.current_file
+    new._recovered_from = getattr(window, '_recovered_from', None)
     for name in ('main_space_spinner', 'size_spinbox'):
         getattr(new, name).setValue(getattr(window, name).value())
     new.auto_lettering_checkbox.setChecked(window.auto_lettering_checkbox.isChecked())

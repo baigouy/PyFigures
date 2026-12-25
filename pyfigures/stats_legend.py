@@ -86,9 +86,111 @@ def _levels(spec: dict, factor: str) -> set:
 
 def _effects(rec: dict, a: str, b: str) -> str:
     shown = {"factor A": a, "factor B": b, "A x B": f"{a} × {b}"}
-    parts = [f"{shown.get(e['effect'], e['effect'])} {_p(e['p'])}" for e in rec.get("effects") or []
-             if e.get("p") is not None]
+    # ω² is in the statistics only when the plot asks for its effect sizes
+    parts = [f"{shown.get(e['effect'], e['effect'])} {_p(e['p'])}" + (f", {_omega(e)}" if _omega(e) else "")
+             for e in rec.get("effects") or [] if e.get("p") is not None]
     return "two-way ANOVA (" + "; ".join(parts) + ")" if parts else "two-way ANOVA"
+
+
+def _signed(v, digits: int = 3) -> str:
+    """A number for the text: 12345, 2.13, −0.4 (a true minus sign, no 1.2e+04)."""
+    return (f"{v:.0f}" if 100 <= abs(v) < 1e7 else f"{v:.{digits}g}").replace("-", "−")
+
+
+def _range(ci, digits: int = 3) -> str:
+    return "" if not ci else f" [{_signed(ci[0], digits)}, {_signed(ci[1], digits)}]"
+
+
+def _one_effect(e: dict) -> str:
+    """'2.1 [0.4, 3.8], Hedges' g = 1.2 [0.2, 2.2]'."""
+    text = _signed(e["difference"]) + _range(e.get("difference_ci"))
+    if e.get("g") is not None:
+        text += f", Hedges' {e.get('g_name') or 'g'} = {_signed(e['g'])}{_range(e.get('g_ci'))}"
+    return text
+
+
+def _omega(o: dict) -> str:
+    if o.get("omega2") is None:
+        return ""
+    return f"{'partial ' if o.get('partial') else ''}ω² = {o['omega2']:.2g}{_range(o.get('omega2_ci'), 2)}"
+
+
+def _effect_sizes(rec: dict, spec: dict) -> str:
+    """The effect sizes of a plot that asks for them (effect_size): '; effect sizes (95% CI): ...'."""
+    if not spec.get("effect_size"):
+        return ""
+    if spec["kind"] == "scatter" and rec.get("r_ci"):
+        return f" (95% CI{_range(rec['r_ci'], 2)})"
+    parts, notes = [], []
+    # only the pairs whose brackets are drawn, when they were chosen
+    chosen = {frozenset((_shown(a, spec), _shown(b, spec))) for a, b in spec.get("pairs") or []}
+
+    def add(r, where=""):
+        omega = _omega(r.get("omnibus") or {})
+        if omega:
+            parts.append(where + omega)
+        if r.get("r_ci"):
+            parts.append(f"{where}r = {_signed(r['r'], 2)}{_range(r['r_ci'], 2)}")
+        for e in r.get("effects") or []:
+            if where and _omega(e):                      # a single plot says them beside the p-values
+                a, b = _factor_names(spec)
+                name = {"factor A": a, "factor B": b, "A x B": f"{a} × {b}"}.get(e["effect"], e["effect"])
+                parts.append(f"{where}{name} {_omega(e)}")
+        found = [c for c in r.get("comparisons") or [] if c.get("effect")
+                 and (not chosen or frozenset((str(c["a"]).lower(), str(c["b"]).lower())) in chosen)]
+        parts.extend(f"{where}{c['b']} minus {c['a']} {_one_effect(c['effect'])}" for c in found)
+        parts.extend(f"{where}{c['x']}: {c['b']} minus {c['a']} {_one_effect(c['effect'])}"
+                     for c in r.get("split_comparisons") or [] if c.get("effect"))
+        # a pair's difference has the interval that goes with its corrected p; g and ω² a plain one
+        adjusted = str(r.get("effect_ci") or "").partition(", ")[2]
+        if found and adjusted and adjusted not in notes:
+            notes.append(adjusted)
+        for w in r.get("within_x") or []:
+            add({k: v for k, v in w.items() if k != "omnibus"}, f"{where}{w['x']}: ")
+    add(rec)
+    for name, r in (rec.get("facets") or {}).items():
+        add(r, f"{name}: ")
+    if not parts:
+        return ""
+    note = f"; differences {' or '.join(notes)}" if notes else ""
+    return f"; effect sizes (difference of means, 95% CI{note}): " + "; ".join(parts)
+
+
+def _shown(name, spec: dict) -> str:
+    """The name a group is shown with, in lower case."""
+    return {str(k).lower(): str(v) for k, v in (spec.get("rename") or {}).items()}.get(str(name).lower(),
+                                                                                      str(name)).lower()
+
+
+def _series_sentence(rec: dict, kind: str) -> str:
+    """The sentence of a survival, volcano or ROC plot."""
+    if kind == "volcano":
+        fc, p = (f"{rec[k]:.3g}" for k in ("fc_threshold", "p_threshold"))
+        up, down = rec["sides"]
+        return (f"volcano plot of {rec['n']} features; {up}: {rec['up']}, {down}: {rec['down']} "
+                f"(|{rec['fc_name']}| ≥ {fc} and {rec['p_name']} ≤ {p}, dashed lines)")
+    if kind == "roc":
+        curves = [f"{name + ': ' if len(rec['curves']) > 1 else ''}AUC = {c['auc']:.3f}"
+                  + (f" (95% CI {c['auc_ci'][0]:.3f} to {c['auc_ci'][1]:.3f}, DeLong)" if c.get("auc_ci") else "")
+                  + f", {_p(c['p'])}, n = {c['n_positive']} ({rec['class']}: {rec['positive']}) and "
+                    f"{c['n_negative']} ({rec['negative']})"
+                  for name, c in rec["curves"].items()]
+        return ("ROC curve" + ("s" if len(curves) > 1 else "") + "; " + "; ".join(curves)
+                + "; p: Mann-Whitney test of AUC = 0.5")
+    groups = []
+    for name, g in rec["groups"].items():
+        median = f"median {g['median']:g}" if g["median"] is not None else "median not reached"
+        groups.append(f"{name + ': ' if len(rec['groups']) > 1 else ''}n = {g['n']}, {g['events']} events, {median}")
+    text = "Kaplan-Meier survival curves; " + "; ".join(groups)
+    if any(g["censored"] for g in rec["groups"].values()):
+        text += "; ticks: censored subjects"
+    if rec.get("test"):
+        o = rec["omnibus"]
+        text += f"; log-rank test (χ² = {o['stat']:.3g}, df = {o['df']}), {_p(o['p'])}"
+        if len(rec["comparisons"]) > 1:
+            text += "; pairs (log-rank, Bonferroni): " + ", ".join(
+                f"{c['a']} vs {c['b']} {_p(c['p'])}" for c in rec["comparisons"])
+    return text
 
 
 def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
@@ -102,16 +204,25 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
     kind = spec["kind"]
     lead = f"({letter}) " if letter else ""
     bars = {"sd": "mean ± SD", "sem": "mean ± SEM", "ci95": "mean ± 95% CI"}.get(spec.get("error") or "sd")
+    if kind in ("survival", "volcano", "roc"):       # they write their p-value or none: no stars
+        if rec.get("facets"):
+            texts = [f"{name}: {_series_sentence(r, kind)}" for name, r in rec["facets"].items() if not r.get("error")]
+            return f"{lead}one plot per {spec['facet']}; " + ". ".join(texts) + ".", False
+        return lead + _series_sentence(rec, kind) + ".", False
     if rec.get("facets"):
         tests = sorted({_test_name(r.get("test")) for r in rec["facets"].values() if r.get("test")})
         return (f"{lead}one plot per {spec['facet']}" + (f" and {spec['facet_row']}" if spec.get("facet_row") else "")
-                + (f", each tested separately ({'; '.join(tests)})" if tests else "") + ".", True)
+                + (f", each tested separately ({'; '.join(tests)})" if tests else "")
+                + _effect_sizes(rec, spec) + ".", True)
     if kind in ("bar", "box", "violin"):
         bits = []
         if kind == "bar" and bars:
             bits.append(bars)
-        n = _n_text(rec.get("n") or _groups(spec))
-        if n and rec.get("unit"):
+        n = _n_text(rec.get("n") or _groups(spec)) if not rec.get("paired") else ""
+        if rec.get("paired"):
+            n = (f"n = {rec['n_subjects']} ({spec.get('subject')}), each measured in every group and joined by a line "
+                 f"(the mean of its values in the group; {sum((rec.get('n_values') or {}).values())} values in all)")
+        elif n and rec.get("unit"):
             n += (f" (each the mean of one {spec.get('subject')}'s values; "
                   f"{sum((rec.get('n_values') or {}).values())} values in all)")
         if n:
@@ -122,18 +233,19 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
         bits.append(test)
         if spec.get("control") and " vs " not in str(rec.get("test")):
             bits.append(f"each group compared with {spec['control']}")
-        return lead + "; ".join(b for b in bits if b) + ".", True
+        return lead + "; ".join(b for b in bits if b) + _effect_sizes(rec, spec) + ".", True
     if kind == "paired":
         test = _test_name(rec.get("test")) + _omnibus(rec)
         if len(rec.get("comparisons") or []) == 1:
             test += f", {_p(rec['comparisons'][0]['p'])}"
         n = rec.get("n_subjects")
-        return f"{lead}{test}" + (f"; n = {n} subjects" if n else "") + ".", True
+        return f"{lead}{test}" + (f"; n = {n} subjects" if n else "") + _effect_sizes(rec, spec) + ".", True
     if kind == "scatter":
         r = rec.get("r")
         if r is None:
             return "", False
-        return f"{lead}{rec.get('test') or 'Pearson correlation'}: r = {r:.2f}, {_p(rec.get('p'))}, n = {rec.get('n')}.", False
+        return (f"{lead}{rec.get('test') or 'Pearson correlation'}: r = {r:.2f}{_effect_sizes(rec, spec)}, "
+                f"{_p(rec.get('p'))}, n = {rec.get('n')}.", False)
     if kind in ("grouped", "line", "split_violin"):
         a, b = _factor_names(spec)
         text = lead + (bars + "; " if kind in ("grouped", "line") and bars else "") + _effects(rec, a, b)
@@ -148,7 +260,7 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
         elif rec.get("within_x"):
             tests = sorted({_test_name(w["test"]) for w in rec["within_x"] if w.get("test")})
             text += f"; stars: the {a} groups compared within each {b} level ({', '.join(tests)})"
-        return text + ".", True
+        return text + _effect_sizes(rec, spec) + ".", True
     return "", False
 
 

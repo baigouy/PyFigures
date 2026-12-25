@@ -441,9 +441,9 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
     if n_bad:
         result["summary"] = (f"{n_bad}/{len(scaled)} panel(s) deviate from the reference "
                              f"displayed scale by more than {tolerance*100:g}% — features "
-                             f"cannot be compared by eye across panels. Resize each flagged "
-                             f"panel to its recommended on-figure width, or note the "
-                             f"different magnifications explicitly.")
+                             f"cannot be compared by eye across panels. match_physical_scale "
+                             f"(GUI: Annotations → Same scale for panels…) shows them at one scale, "
+                             f"or note the different magnifications explicitly.")
     else:
         result["summary"] = (f"All {len(scaled)} scaled panel(s) share a consistent "
                              f"displayed scale (within {tolerance*100:g}%).")

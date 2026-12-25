@@ -398,7 +398,7 @@ and puts the results into the page's message box for the user to send
 
 ## 5. Available tools reference
 
-The server currently exposes **212 tools** (about a sixth of them for the poster designer).
+The server currently exposes **216 tools** (about a sixth of them for the poster designer).
 They are grouped below by purpose. Nearly every capability in the PyFigures GUI
 has an equivalent tool here.
 
@@ -530,6 +530,14 @@ Common ROI parameters: `color` (name/hex/int), `fill_color` (null = transparent)
 | `remove_scale_bar(pyf_path, group_path, image_index)` | Remove scale bar |
 | `set_scale_bar_all(pyf_path, bar_width_in_units, ...)` | Apply the same scale bar to every image. Without a length: restyles the existing bars, or, when no image has one yet, adds one to every image with its own round length (about 15 % of its width) |
 
+### Same scale, time stamps, blot labels
+
+| Tool | Description |
+|------|-------------|
+| `match_physical_scale(pyf_path, panels=None, method="crop", um_per_mm=None, trust_1_um_per_px=False)` | Shows image panels (letters, or every calibrated one) at the same µm per mm on the page. `method="crop"`: every panel keeps its place and size, the most magnified stays as it is and the others are cropped, centred; `"resize"`: rows are made narrower first, so only differences inside a row are cropped. The reply says what each panel lost; a named panel without a pixel size is refused, pixel sizes are never changed. GUI: Annotations → Same scale for panels… |
+| `add_time_stamps(pyf_path, panels=None, interval=None, unit=None, start=0, time_zero=0, corner="top right", color="auto", font_pt=None)` | The time of the frame shown on time-lapse panels ("0 min", "5 min"), from the file's interval or the one given, in s / min / h; follows the frame shown, also in `export_video`; stamping again replaces. GUI: Annotations → Time stamps on time-lapse panels… |
+| `add_blot_labels(pyf_path, group_path, image_index, lanes=None, first_x=None, last_x=None, lane_x=None, lane_y=None, angle=45, markers=None, marker_x=None, marker_title="kDa", color="auto", font_pt=None)` | Lane names above the bands (evenly spaced from `first_x` to `last_x`, or at `lane_x`) and size markers with ticks at the left (`markers=[["70", 120], ["55", 181]]`), as ordinary annotations in image pixels. GUI: Annotations → Blot / gel labels on selected panel… |
+
 ### Inset / picture-in-picture tools
 
 | Tool | Description |
@@ -622,7 +630,7 @@ Methods output.
 
 | Tool | Description |
 |------|-------------|
-| `add_data_plot(pyf_path, group_path, csv_path, kind, error, annotate_stats, stats_mode, ...)` | Add a **live** plot panel (`bar` / `box` / `violin` (whole or half: `violin_side`) / `scatter` / `grouped` / `split_violin` / `paired` / `line`; `columns=` picks the columns of a tidy table, `where=` the rows, `skip_rows=` the lines above the table, `facet=` / `facet_row=` one plot per level; `facet_panels=True`: one separate panel per level, each with its own letter) from a CSV, Excel sheet or SQLite table / query; re-renders when the CSV changes. bar/box/violin auto-add significance brackets (Welch t / Mann-Whitney for 2 groups; ANOVA+Tukey / Kruskal+Dunn for >2); scatter shows correlation r/R²/p; grouped runs two-way ANOVA. `latex=True` typesets the plot's text with LaTeX (sans-serif; siunitx in labels) |
+| `add_data_plot(pyf_path, group_path, csv_path, kind, error, annotate_stats, stats_mode, ...)` | Add a **live** plot panel (`bar` / `box` / `violin` (whole or half: `violin_side`) / `scatter` / `grouped` / `split_violin` / `paired` / `line` / `survival` / `volcano` / `roc`; `columns=` picks the columns of a tidy table, `where=` the rows, `skip_rows=` the lines above the table, `facet=` / `facet_row=` one plot per level; `facet_panels=True`: one separate panel per level, each with its own letter) from a CSV, Excel sheet or SQLite table / query; re-renders when the CSV changes. bar/box/violin auto-add significance brackets (Welch t / Mann-Whitney for 2 groups; ANOVA+Tukey / Kruskal+Dunn for >2); scatter shows correlation r/R²/p; grouped runs two-way ANOVA. `latex=True` typesets the plot's text with LaTeX (sans-serif; siunitx in labels) |
 | `add_image_plot(pyf_path, group_path, image_path, pixel_size, unit, cmap, colorbar, contour_path, ...)` | Add an image (a mask, a segmentation, a map) drawn **inside a plot**, with coordinate axes around it in pixels or in `unit` when `pixel_size` is given; optional colour bar and a mask's outline (`contour_path`) |
 | `edit_data_plot(pyf_path, image_path, ...)` | Change any option of a data plot (kind, columns, rows, facets, colours, `element_colors`, `control`, `pairs`, `normalize`, `p_format`, `show_n`, labels...) and re-render it; the full list is in [PLOTS.md](PLOTS.md) |
 | `data_plot_code(pyf_path, image_path)` | The Python code of a plot panel: a data plot's staplot code plus its statistics rerun with pandas + scipy / statsmodels alone (each facet separately); a seaborn plot's seaborn code; a table panel's pandas code |
@@ -816,15 +824,16 @@ album; omit it for a plain single-page poster, or to target page 0 of an album.
 
 | Tool | Description |
 |------|-------------|
-| `create_poster(poster_path, page_preset, page_width_mm, page_height_mm)` | Create a new, empty poster page (default preset `A4`) |
+| `create_poster(poster_path, page_preset, page_width_mm, page_height_mm)` | Create a new, empty poster page (default preset `A4`; `"A0 landscape"` turns it) |
 | `create_album(album_path, page_preset, page_width_mm, page_height_mm)` | Create a new, empty photo album (`.pyfalbum`, added when the path has no extension; must not exist yet): front cover (page 0), one spread (page 1), back cover (page 2) — fill it with the poster tools' `page` argument; pages added later are spreads between the covers, and covers can't be removed/moved/duplicated/re-kinded. An existing poster is never converted into an album |
 | `add_poster_page(poster_path, kind, width_mm, height_mm, index)` | Add a page — `kind` is `spread` (default, two pages as one continuous canvas, double-width), `cover_front`/`cover_back`, or `single`; turns the document into a `.pyfalbum` the moment it has more than one page |
 | `list_poster_pages(poster_path)` | List every page: index/kind/width_mm/height_mm/shape_count/has_background |
 | `remove_poster_page(poster_path, page)` / `duplicate_poster_page(poster_path, page)` | Delete or copy one page (errors removing the last remaining page) |
 | `move_poster_page(poster_path, from_index, to_index)` | Reorder pages |
 | `set_poster_page_kind(poster_path, page, kind)` | Change a page's kind after the fact (size/content untouched) |
+| `set_poster_page_size(poster_path, page_preset, page_width_mm, page_height_mm, page, bring_inside)` | Change the page size: landscape, portrait or custom. Nothing on the page moves; what goes past an edge is listed in `off_page`, or moved inside with `bring_inside=true` |
 | `add_poster_image(poster_path, image_path, x_mm, y_mm, width_mm, height_mm, theta, frame, caption, page)` | Add a photo, freely positioned/rotated (rotation grows the box, never crops); `frame` is `none`/`simple`/`polaroid` |
-| `add_poster_text(poster_path, html, style, x_mm, y_mm, width_mm, height_mm, theta, page)` | Add a freely positioned/rotated text box (title/caption); `html` is plain text or simple HTML for formatting (omit for the style's placeholder wording); `style` is `h1`/`h2`/`h3`/`body`(default)/`caption` — a Markdown-heading-like size *as a fraction of the page height*, so it scales with page size; overridden by width_mm/height_mm if given |
+| `add_poster_text(poster_path, html, style, x_mm, y_mm, width_mm, height_mm, theta, page, font_size_pt)` | Add a text box that wraps at `width_mm` (its height follows the text), freely positioned/rotated; `html` is plain text or simple HTML; `font_size_pt` is the printed size in points, without it `style` (`h1`/`h2`/`h3`/`body`(default)/`caption`) sets a size in proportion to the page; `height_mm` instead of a size = the largest size that fits |
 | `set_poster_background(poster_path, image_path, zoom, pan_x, pan_y, page)` / `clear_poster_background(poster_path, page)` | Set or remove the full-page background image; always covers the page (no gaps), `zoom`>=1.0 and `pan_x`/`pan_y` (0..1, 0.5=centered) set its crop/position |
 | `adjust_poster_background(poster_path, zoom, pan_x, pan_y, reset, page)` | Re-crop/reposition an existing background without replacing it; `reset=True` centers it at zoom 1.0 |
 | `list_poster_images(poster_path, page)` | Page size, background, and every image's geometry/frame/caption/`is_template`/`group_id`/crop fractions |

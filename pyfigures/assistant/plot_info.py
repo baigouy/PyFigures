@@ -31,11 +31,18 @@ PLOT_KINDS = {
                      'dose, then one column per response)',
     'histogram': 'the distribution of each column as a histogram (bins)',
     'heatmap': 'the table\'s values as coloured cells (cmap)',
+    'survival': 'Kaplan-Meier curves, a tick per censored subject, log-rank test; one row per subject: '
+                'columns=[group (optional), time, event (1 = happened, 0 = censored)]; risk_table=True',
+    'volcano': 'log2 fold change against -log10 p, up / down coloured and counted, the top features named; '
+               'columns=[name (optional), log2 fold change, p]; fc_threshold, p_threshold, point_labels',
+    'roc': 'ROC curve(s) with the AUC and its 95 % CI; columns=[true class, score, ...]; control = the '
+           'negative class',
 }
 _LAYOUT_KEYS = ('aspect', 'width', 'height', 'font_scale', 'order', 'ylim', 'log_y', 'xtick_rotation', 'legend',
                 'rename', 'violin_inner', 'violin_side', 'element_colors', 'show_n', 'show_mean', 'p_format',
                 'hlines', 'control', 'point_style', 'normalize', 'pairs', 'stats_text', 'layers', 'y2', 'invert_y', 'invert_x', 'ybreak', 'y_step', 'y_format',
-                'log_base', 'error_side', 'percent', 'bins', 'cmap', 'log_x')
+                'log_base', 'error_side', 'percent', 'bins', 'cmap', 'log_x', 'paired', 'effect_size', 'risk_table',
+                'fc_threshold', 'p_threshold', 'point_labels')
 SCRIPT_CHARS = 2500           # the code shown for a script panel (the rest: get_script)
 _STATS_CACHE: dict = {}        # (csv, mtime, size, settings that change the test) -> record
 
@@ -75,7 +82,7 @@ def parse_data_plot(script: str) -> dict | None:
             except ValueError:
                 pass
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ('table_from_csv', 'grouped_table_from_csv'):
+            if node.func.attr in ('table_from_csv', 'grouped_table_from_csv', 'series_table_from_csv'):
                 spec['grouped_table'] = node.func.attr == 'grouped_table_from_csv'
                 for kw in node.keywords:
                     if kw.arg in ('columns', 'where', 'skip_rows', 'subject'):
@@ -160,47 +167,61 @@ def plot_statistics(spec: dict) -> dict | None:
         return {'error': f'table not found: {csv}'}
     # the plot's own settings: what it leaves out or renames is not tested or named here
     settings = {**_sel(spec), 'only_significant': spec['only_significant'], 'stats_mode': spec['stats_mode'],
-                **{k: spec[k] for k in ('control', 'order', 'rename') if spec.get(k)}}
-    key = (csv, st.st_mtime_ns, st.st_size, spec['kind'], spec.get('facet'), spec.get('facet_row'), repr(settings))
+                **{k: spec[k] for k in ('control', 'order', 'rename', 'normalize', 'paired', 'fc_threshold',
+                                        'p_threshold') if spec.get(k)}}
+    # the effect sizes only when the plot asks for them: a description stays short
+    more = ('effect',) if spec.get('effect_size') else ()
+    key = (csv, st.st_mtime_ns, st.st_size, spec['kind'], spec.get('facet'), spec.get('facet_row'), repr(settings), more)
+
+    def pairs(rec):
+        return [{k: c.get(k) for k in ('a', 'b', 'p', 'p_text', 'stars') + more} for c in rec.get('comparisons') or []]
     if key in _STATS_CACHE:
         return _STATS_CACHE[key]
     try:
         from staplot import api
         if spec.get('facet'):
             recs = api.facet_stats(csv, spec['kind'], spec['facet'], spec.get('facet_row'), **settings)
-            out = {'facets': {k: {f: r.get(f) for f in ('test', 'omnibus', 'effects', 'split_comparisons', 'r',
-                                                       'p', 'error') if f in r}
-                              | {'comparisons': [{c: x.get(c) for c in ('a', 'b', 'p', 'p_text', 'stars')}
-                                                 for x in r.get('comparisons') or []]}
+            out = {'facets': recs} if spec['kind'] in api.SERIES_KINDS else {'facets': {k: {f: r.get(f) for f in ('test', 'omnibus', 'effects', 'split_comparisons', 'r',
+                                                       'p', 'error')
+                                  + (('effect_ci', 'r_ci') if more else ()) if f in r}
+                              | {'comparisons': pairs(r)}
                               for k, r in recs.items()}}
-        elif spec['kind'] == 'paired':
+        elif spec['kind'] in api.SERIES_KINDS:
+            out = api.csv_stats(csv, spec['kind'], **settings)
+        elif spec['kind'] == 'paired' or spec.get('paired'):
             rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {k: rec.get(k) for k in ('test', 'omnibus', 'normality', 'n_subjects', 'error')}
-            out['comparisons'] = [{k: c.get(k) for k in ('a', 'b', 'p', 'p_text', 'stars')}
-                                  for c in rec.get('comparisons') or []]
+            out['comparisons'] = pairs(rec)
+            for k in ('warnings', 'unit', 'paired', 'n_values', 'effect_ci'):
+                if rec.get(k):
+                    out[k] = rec[k]
         elif spec['kind'] in ('bar', 'box', 'violin'):
             rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {'test': rec.get('test'), 'omnibus': rec.get('omnibus'), 'correction': rec.get('correction'),
                    'normality': rec.get('normality'),
                    # n = what was compared: the subjects (animals) when the plot has them
                    'n': {g: d['n'] for g, d in (rec.get('groups') or {}).items()},
-                   'comparisons': [{k: c.get(k) for k in ('a', 'b', 'p', 'p_text', 'stars')}
-                                   for c in rec.get('comparisons') or []],
+                   'comparisons': pairs(rec),
                    # the pairs drawn as brackets (all tested pairs, or only the significant ones)
                    'bracketed_pairs': [[p[0], p[1]] for p in rec.get('sig_pairs') or []]}
-            for k in ('warnings', 'unit', 'n_values'):
+            for k in ('warnings', 'unit', 'n_values') + (('effect_ci',) if more else ()):
                 if rec.get(k):
                     out[k] = rec[k]
         elif spec['kind'] == 'scatter':
             rec = api.csv_stats(csv, spec['kind'], **settings)
-            out = {k: rec.get(k) for k in ('test', 'r', 'r2', 'p', 'n', 'x', 'y')}
+            out = {k: rec.get(k) for k in ('test', 'r', 'r2', 'p', 'n', 'x', 'y') + (('r_ci',) if more else ())}
         elif spec['kind'] in ('grouped', 'split_violin', 'line'):
             rec = api.csv_stats(csv, spec['kind'], **settings)
             out = {'test': rec.get('test'), 'effects': rec.get('effects')}
+            if not more:
+                out['effects'] = [{k: e.get(k) for k in ('effect', 'p', 'stars')} for e in rec.get('effects') or []]
             if spec['kind'] == 'split_violin':
-                out['split_comparisons'] = rec['split_comparisons']
+                out['split_comparisons'] = [{k: v for k, v in c.items() if more or k != 'effect'}
+                                            for c in rec['split_comparisons']]
+                out.update({'effect_ci': rec['effect_ci']} if more else {})
             else:
-                out['within_x'] = [{k: r.get(k) for k in ('x', 'test', 'omnibus', 'sig_pairs')}
+                out['within_x'] = [{**{k: r.get(k) for k in ('x', 'test', 'omnibus', 'sig_pairs')},
+                                    **({'comparisons': pairs(r), 'effect_ci': r.get('effect_ci')} if more else {})}
                                    for r in rec['within_x']]
         else:
             out = None
@@ -216,7 +237,7 @@ def _groups(spec: dict) -> dict | None:
     """{group: n} from the CSV (the plot's own reader), for "I have 3 groups"."""
     try:
         from staplot import api
-        if spec.get('grouped_table') or spec['kind'] == 'scatter' or spec.get('facet'):
+        if (spec.get('grouped_table') or spec['kind'] in ('scatter',) + api.SERIES_KINDS or spec.get('facet')):
             return None
         groups = api.drawn_table(api.table_from_csv(spec['csv'], **_sel(spec)), spec['kind'],
                                  rename=spec.get('rename'), order=spec.get('order')).group_arrays()
@@ -238,7 +259,7 @@ def data_cleaning(spec: dict) -> str | None:
     except (OSError, TypeError):
         return None
     cols = spec.get('columns') or None
-    sel = _sel(spec)
+    sel = {k: v for k, v in _sel(spec).items() if k != 'subject'}      # the values left out are the same
     key = ('cleaning', csv, st.st_mtime_ns, st.st_size, tuple(cols or ()), spec.get('where'),
            spec.get('skip_rows'), spec.get('kind'))
     if key not in _STATS_CACHE:

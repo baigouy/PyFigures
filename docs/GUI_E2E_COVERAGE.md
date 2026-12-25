@@ -65,6 +65,9 @@ Every action reachable in the figure editor and the tests that run it and check 
 | Insert > Add equation (LaTeX)… | `test_gui_e2e_menus.py::test_menu_action` |
 | Insert > Add LaTeX code panel… | `test_gui_e2e_menus.py::test_menu_action` |
 | Annotations > Add scale bar to all panels… | `test_gui_e2e_menus.py::test_menu_action` |
+| Annotations > Same scale for panels… | `test_gui_e2e_menus.py::test_menu_action` |
+| Annotations > Time stamps on time-lapse panels… | `test_gui_e2e_menus.py::test_menu_action` |
+| Annotations > Blot / gel labels on selected panel… | `test_gui_e2e_menus.py::test_menu_action` |
 | Annotations > Add zoom callout to selected panel… | `test_gui_e2e_menus.py::test_menu_action` |
 | Annotations > Detect objects (ROIs) in selected panel… | `test_gui_e2e_menus.py::test_menu_action` |
 | Annotations > Remove ROIs… | `test_gui_e2e_menus.py::test_menu_action` |

@@ -76,6 +76,9 @@ What is cleaned up for you, and said in the reply:
 | `line` | a time course / dose response: mean ± error of each group across x (spaced as numbers when they read as numbers) | the groups compared at each x (a star over it); two-way ANOVA recorded |
 | `grouped` | bars by two factors | the colour groups compared within each x level (brackets with stars; Tukey / Dunn within the level); two-way ANOVA recorded |
 | `scatter` | y against x, a regression line | Pearson correlation |
+| `survival` | Kaplan-Meier curves, a tick per censored subject; one row per subject: `columns=[group (optional), time, event]`, the event 1 / yes / dead or 0 / no / alive (censored) | log-rank test of all the groups (its p is written on the plot); three groups or more: each pair recorded, Bonferroni |
+| `volcano` | log2 fold change against −log10 p, the features past both thresholds coloured and counted, the most significant named; `columns=[name (optional), log2 fold change, p]` (the corrected p when there is one) | none: the p-values are the table's |
+| `roc` | one curve per score, the AUC in the legend; `columns=[true class, score, ...]`, `control` = the negative class when the classes are names | AUC with its 95 % CI (DeLong), Mann-Whitney test of AUC = 0.5 |
 
 ### Options (all optional; `edit_data_plot` changes any of them later)
 
@@ -141,6 +144,18 @@ What is cleaned up for you, and said in the reply:
 - `subject="animal"` with `columns=[group, value]`: several values per animal / embryo; the
   animals are the replicates (the tests use each animal's mean, a SuperPlot: a large dot per
   animal), and a linear mixed model is recorded too.
+- `paired=True` with `subject`: **the same animals are in every group** (before / after, left /
+  right). Each animal's means are then compared with a paired t-test or Wilcoxon (two groups),
+  a repeated-measures ANOVA or Friedman test then paired tests (more), and joined by a line.
+  Never chosen for you: when the same names are found in several groups, PyFigures says so. An
+  animal missing from a group is left out of the test, and named.
+- `effect_size=True`: the caption's statistics (and the plot's code) also give the effect sizes
+  with their 95 % CI: the difference of the means, Hedges' g (g_z for paired data), ω² after an
+  ANOVA, the CI of r. After a correction for several comparisons the differences' intervals are
+  the corrected ones (Tukey, Games-Howell, Dunnett, Bonferroni), so they agree with the stars.
+  The record beside the figure always has them.
+- `risk_table=True` (survival): the numbers at risk under the axis. `fc_threshold` (1, in log2),
+  `p_threshold` (0.05), `point_labels` (10, a list of names, or `"none"`): volcano.
 - More kinds: `stacked` (counts per category stacked, `percent=True` for 100 % bars; a
   chi-square or Fisher test), `dose_response` (the dose column, then one column per
   response: mean ± error per dose and a 4-parameter logistic fit, EC50 in the legend;

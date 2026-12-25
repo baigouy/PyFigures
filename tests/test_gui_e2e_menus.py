@@ -349,6 +349,30 @@ def chk_scale_bars_everywhere(g, b, a, run):
     assert all(p["scale_bars"] for p in imgs), [(p["name"], p["scale_bars"]) for p in imgs]
 
 
+def _calibrate_two(g):
+    for stem, um in (("gray8", 0.2), ("cells", 0.3)):
+        H.by_name(g, stem).px_to_unit_conversion_factor = um
+
+
+def chk_same_scale(g, b, a, run):
+    one, two = H.by_name(g, "gray8"), H.by_name(g, "cells")
+    assert abs(0.2 * one.scale / (0.3 * two.scale) - 1) < 0.03          # 60 x 40 px images
+    assert "same scale" in run["reports"][-1].lower()
+
+
+def _type_interval(dlg):
+    from qtpy.QtWidgets import QDoubleSpinBox
+    H.widget_by(dlg, QDoubleSpinBox, label="Time between frames").setValue(5)
+    H.accept(dlg)
+
+
+def chk_texts_written(name, texts):
+    def chk(g, b, a, run):
+        shown = [t.getPlainText().strip() for t in H.by_name(g, name).annotations if hasattr(t, "getPlainText")]
+        assert set(texts) <= set(shown), shown
+    return chk
+
+
 def chk_annotation_added(cls):
     def chk(g, b, a, run):
         pa = next(p for p in a["panels"] if p["name"] == "gray8.tif")
@@ -482,6 +506,8 @@ ACTIONS = {
     "menu: File > Open…": spec(rows_are(["row 1: gray8.tif | cells2.png"]), files={"open": "pyf"}, inv=False),
     "menu: File > Merge into current figure…": spec(rows_are(BASE + ["row 3: gray8.tif | cells2.png"]),
                                                     files={"open": "pyf"}),
+    "menu: File > Recover unsaved figure…": spec(both(unchanged, status_says("No unsaved figure to recover")),
+                                                 inv=False),
     "menu: File > New": spec(chk_new, inv=False),
     "menu: File > Draft figure from folder…": spec(panels_added(None), [("Draft figure from folder", ok)],
                                                    files={"dir": "folder_copy"}, inv=False),
@@ -543,6 +569,8 @@ ACTIONS = {
     "menu: Edit > Select all": spec(chk_selection(2), sel=None, inv=False),
     "menu: Edit > Reset Selection": spec(chk_selection(None), inv=False),
     "menu: Edit > Duplicate Selection": spec(panels_added(1, name="gray8")),
+    "menu: Edit > Copy figure as image": spec(both(unchanged, status_says("Figure copied as an image")), inv=False),
+    "menu: Edit > Copy panel as image": spec(both(unchanged, status_says("Panel copied as an image")), inv=False),
     # uneven rows, reading order kept (the chat's 'yep 3-2-2-2', 2026-11-05)
     "menu: Edit > Arrange all images in rows…": spec(
         rows_are(["row 1: gray8.tif | cells.png | rgb.tif", "row 2: zstack.tif"]),
@@ -590,6 +618,12 @@ ACTIONS = {
     "menu: Insert > Add LaTeX code panel…": spec(panels_added(1), [("LaTeX", ok)]),
     # ── Annotations ──
     "menu: Annotations > Add scale bar to all panels…": spec(chk_scale_bars_everywhere, [("scale bar", ok)]),
+    "menu: Annotations > Same scale for panels…": spec(
+        chk_same_scale, [("Same scale", ok), ("Same scale", "report")], before=_calibrate_two),
+    "menu: Annotations > Time stamps on time-lapse panels…": spec(
+        chk_texts_written("movie.tif", ["0 min"]), [("Time stamps", _type_interval)], start="stacks", sel="movie"),
+    "menu: Annotations > Blot / gel labels on selected panel…": spec(
+        chk_texts_written("gray8.tif", ["WT", "KO"]), [("Blot / gel", line_edit("Lane names", "WT, KO"))]),
     "menu: Annotations > Add zoom callout to selected panel…": spec(chk_annotation_added("inset"),
                                                                     [("zoom callout", ok)]),
     "menu: Annotations > Add arrow pointing at a feature…": spec(chk_annotation_added("roi"), [("arrow", ok)]),

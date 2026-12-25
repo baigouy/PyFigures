@@ -45,10 +45,10 @@ def category_for(name):
         return 'plots'
     # 2026-11-19: these fell into 'setup' (server info) where no model looks for them
     if name in ('remove_rois', 'move_annotations', 'move_annotation_in_corner', 'add_connector',
-                'add_equation', 'add_latex_code', 'update_latex_panels'):
+                'add_equation', 'add_latex_code', 'update_latex_panels', 'add_time_stamps', 'add_blot_labels'):
         return 'annotations'
     if name in ('inspect_ome_zarr', 'match_display_range', 'list_colors', 'set_figure_colors',
-                'detect_objects', 'preview_panel_source'):
+                'detect_objects', 'preview_panel_source', 'match_physical_scale'):
         return 'images'
     if name in ('add_placeholder_grid', 'remove_empty_placeholders'):
         return 'layout'

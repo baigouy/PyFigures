@@ -1066,6 +1066,96 @@ def set_roi_properties(
 
 
 @mcp.tool()
+def add_blot_labels(
+    pyf_path: str,
+    group_path: list[int],
+    image_index: int,
+    lanes: list[str] | None = None,
+    first_x: float | None = None,
+    last_x: float | None = None,
+    lane_x: list[float] | None = None,
+    lane_y: float | None = None,
+    angle: float = 45.0,
+    markers: list[list[str | float]] | None = None,
+    marker_x: float | None = None,
+    marker_title: str = "kDa",
+    color: str | int = "auto",
+    font_pt: float | None = None,
+) -> str:
+    """Label a blot or gel panel: lane names above the bands, size markers (kDa) with ticks at the left.
+
+    They are ordinary texts and lines ON the image: they move with it and can be edited.
+    A panel draws only inside itself, so the names need free room above the bands (for
+    names outside the image, use add_label_row). Labelling again replaces the lane names
+    or markers given; the others stay.
+
+    Coordinates are image pixels (preview_panel_source / preview_panel rulers); for a
+    rotated panel, pixels of the turned image. Read them off the picture, never guess.
+
+    *lanes*: one name per lane from left to right; "" = a lane without a name.
+    *first_x*, *last_x*: centre of the first and of the last lane; the others are evenly
+      spaced between them. Or *lane_x*: the centre of every lane.
+    *lane_y*: where the names end, just above the bands (default: at the top edge).
+    *angle*: 0 = horizontal, 45 = slanted (default), 90 = upright.
+    *markers*: [[label, y], ...], e.g. [["70", 120], ["55", 181]].
+    *marker_x*: right end of the ticks (default: against the left edge).
+    *marker_title*: written above the top marker when there is room ("" = none).
+    *color*: "auto" = black or white, whichever reads on the image; or a name / #rrggbb.
+    *font_pt*: true size on the page (default: the size of the figure's other labels, else 7).
+
+    Example::
+
+        add_blot_labels("fig.pyf", [0], 0, lanes=["WT", "KO", "rescue"], first_x=140,
+                        last_x=420, lane_y=60, markers=[["70", 120], ["55", 181]])
+    """
+    from .. import blot_labels
+    from .core import _other_text_family, _other_text_size
+    nothing = " Nothing was changed."
+    if not any(str(n).strip() for n in lanes or []) and not markers:
+        return "ERROR: give the names of the lanes, the size markers, or both." + nothing
+    if lanes:
+        if lane_x is None:
+            if first_x is None or (last_x is None and len(lanes) > 1):
+                return "ERROR: give first_x and last_x (centres of the first and last lane), or lane_x." + nothing
+            lane_x = blot_labels.lane_positions(len(lanes), first_x, last_x)
+        if len(lane_x) != len(lanes):
+            return f"ERROR: {len(lanes)} lane names but {len(lane_x)} positions in lane_x." + nothing
+    if not 0 <= angle <= 90:
+        return "ERROR: angle must be between 0 (horizontal) and 90 (upright)." + nothing
+    try:
+        markers = [(f"{m[0]:g}" if isinstance(m[0], float) else str(m[0]), float(m[1])) for m in markers or []]
+    except (TypeError, ValueError, IndexError, KeyError):
+        return "ERROR: markers must be a list of [label, y], e.g. [[\"70\", 120], [\"55\", 181]]." + nothing
+    if any(not label.strip() for label, _y in markers):
+        return "ERROR: a size marker has no label." + nothing
+    numbers = [*(lane_x or []), *(y for _l, y in markers), *(v for v in (lane_y, marker_x) if v is not None)]
+    if not all(math.isfinite(float(v)) for v in numbers):
+        return "ERROR: the positions must be numbers." + nothing
+    if font_pt is not None and not (math.isfinite(font_pt) and font_pt > 0):
+        return "ERROR: font_pt must be a positive number." + nothing
+    tree, root = _load(pyf_path)
+    img, _annots, err = _get_annots_for_roi(root, group_path, image_index)
+    if err:
+        return f"ERROR: {err}"
+    if blot_labels.find_panel(root, group_path, image_index) is None:
+        return "ERROR: this is a text, not an image panel." + nothing
+    try:
+        names, n_markers, replaced, notes = blot_labels.add(
+            img, lanes, lane_x, lane_y, angle, markers, marker_x, marker_title, color,
+            font_pt or _other_text_size(root) or 7.0, _other_text_family(root))
+    except ValueError as e:                # BlotError, or a colour that does not exist
+        return f"ERROR: {e}" + ("" if "Nothing was changed" in str(e) else nothing)
+    _save(tree, pyf_path)
+    for note in notes:
+        _warn(note + ".")
+    what = [f"{len(names)} lane name(s): {', '.join(names)}"] if names else []
+    what += [f"{n_markers} size marker(s)"] if n_markers else []
+    return (f"Blot labels added to image {image_index} in {'canvas' if not group_path else f'group {group_path}'}: "
+            + "; ".join(what) + (f" ({replaced} earlier label(s) and tick(s) replaced)" if replaced else "")
+            + ". They are placed for the panel's present size: label again after a large change of size.")
+
+
+@mcp.tool()
 def remove_group(pyf_path: str, group_path: list[int]) -> str:
     """Remove a group and ALL of its contents (images, sub-groups, annotations).
 

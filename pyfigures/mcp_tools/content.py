@@ -318,9 +318,26 @@ def add_channel_merge(
 
 
 _DATA_PLOT_KINDS = ("bar", "box", "violin", "scatter", "grouped", "split_violin", "paired", "line",
-                    "stacked", "dose_response", "histogram", "heatmap")
+                    "stacked", "dose_response", "histogram", "heatmap", "survival", "volcano", "roc")
 # the kinds drawn from a two-factor table (factor A, factor B, value)
 _TWO_FACTOR_KINDS = ("grouped", "split_violin", "line", "stacked")
+# the kinds drawn from one row per subject or feature, each column with its own role
+_SERIES_KINDS = ("survival", "volcano", "roc")
+# the kinds whose comparisons have an effect size (effect_size=)
+_EFFECT_KINDS = ("bar", "box", "violin", "paired", "scatter", "grouped", "split_violin", "line")
+
+
+def _group_names(kind: str, csv_abs: str, columns=None, where=None, skip_rows=None, key: str = "") -> list | None:
+    """The names of the groups (curves, sides) the plot draws, None without staplot. *key*
+    "control" on a ROC plot: the two classes. A table that does not fit raises."""
+    try:
+        from staplot import api as _api
+    except ImportError:
+        return None
+    table = _api.table_for(csv_abs, kind, **_sel({"columns": columns, "where": where, "skip_rows": skip_rows}))
+    if kind == "roc" and key == "control":
+        return list(table.classes)
+    return [c.name for c in _api.drawn_table(table, kind).columns]
 
 
 # how a plot reads its table: some columns, some rows, lines skipped above the table
@@ -398,6 +415,9 @@ def _make_data_plot_script(csv_path: str, kind: str, error: str, annotate: bool,
     NB: no nested def()s — PyFigures exec's scripts with split globals/locals, so
     a nested function cannot see top-level imports (name 'np' not defined)."""
     builder = "grouped_table_from_csv" if kind in _TWO_FACTOR_KINDS else "table_from_csv"
+    kind_arg = ""
+    if kind in _SERIES_KINDS:
+        builder, kind_arg = "series_table_from_csv", f", {kind!r}"
     # width / height of the plot (a plot can take any shape, unlike an image), its size,
     # text size, group order, y axis, labels, legend: only what was asked
     layout = dict(layout or {})
@@ -425,7 +445,7 @@ def _make_data_plot_script(csv_path: str, kind: str, error: str, annotate: bool,
                      + (f", ncols={int(layout['facet_ncols'])}" if layout.get("facet_ncols") else "")
                      + f"{cols_kw}, kind=")
     else:
-        table_line = f"_tbl = _api.{builder}(_csv{cols_kw})"
+        table_line = f"_tbl = _api.{builder}(_csv{kind_arg}{cols_kw})"
         plot_call = "_api.plot(_tbl, kind="
     return f"""\
 import numpy as np
@@ -476,7 +496,8 @@ PLOT_LAYOUT_KEYS = ("aspect", "width", "height", "font_scale", "order", "ylim", 
                     "xtick_rotation", "legend", "rename", "violin_inner", "violin_side", "element_colors",
                     "show_n", "show_mean", "p_format", "hlines", "control", "point_style", "normalize",
                     "pairs", "stats_text", "layers", "y2", "invert_y", "invert_x", "ybreak", "y_step",
-                    "y_format", "log_base", "error_side", "percent", "bins", "cmap", "log_x")
+                    "y_format", "log_base", "error_side", "percent", "bins", "cmap", "log_x", "paired",
+                    "effect_size", "risk_table", "fc_threshold", "p_threshold", "point_labels")
 _LAYOUT_LIMITS = {"aspect": (0.2, 6), "width": (0.5, 20), "height": (0.5, 20), "font_scale": (0.3, 4)}
 
 
@@ -527,6 +548,12 @@ def _plot_columns(csv_abs: str, kind: str, columns, skip_rows=None) -> tuple[lis
         return None, (f"a {kind} plot takes 3 columns: the factor on x, the factor "
                       f"{'split into the two halves' if kind == 'split_violin' else 'in colour'}, "
                       f"the value (e.g. ['genotype', 'sex', 'area'])")
+    if kind in _SERIES_KINDS and (len(cols) < 2 or (len(cols) > 3 and kind != "roc")):
+        return None, {"survival": "a survival plot takes the group (optional), the time, the event (1 = it happened, "
+                                  "0 = censored), e.g. ['genotype', 'days', 'dead']",
+                      "volcano": "a volcano plot takes the feature's name (optional), its log2 fold change, its "
+                                 "p-value, e.g. ['gene', 'log2FC', 'padj']",
+                      "roc": "a ROC plot takes the true class, then one or more scores, e.g. ['disease', 'marker']"}[kind]
     if not want and len(cols) < 2 and kind != "scatter":
         return None, ("give 2 columns (the group column, then the value column, e.g. "
                       "['genotype', 'area']) or one column per group")
@@ -548,6 +575,36 @@ def _plot_subject(kind: str, columns) -> str:
     if not columns or len(columns) != 2:
         return "subject needs columns=[group, value] (the subject column is named by subject)"
     return ""
+
+
+def _plot_table_error(kind: str, csv_abs: str, sel: dict, layout: dict, facet=None) -> str:
+    """'' or why this plot cannot be drawn or tested as asked, found by reading its table
+    (a survival / volcano / ROC table that does not fit, a paired test without pairs)."""
+    paired = layout.get("paired")
+    if paired and not sel.get("subject"):
+        return ("paired=True needs subject= (the column naming the animal): the same name in two groups is the same "
+                "animal. A table with one row per subject and one column per condition is kind='paired'")
+    if kind not in _SERIES_KINDS and not paired:
+        return ""
+    try:
+        from staplot import api as _api
+    except ImportError:
+        return ""                                   # the panel says staplot is missing
+    settings = {k: layout[k] for k in _TESTED_LAYOUT if layout.get(k)}
+    try:
+        if facet:
+            recs = list(_api.facet_stats(csv_abs, kind, facet, **sel, **settings).values())
+        else:
+            recs = [_api.csv_stats(csv_abs, kind, **sel, **settings)]
+        if isinstance(layout.get("point_labels"), list):
+            known = {f.lower() for f in _api.table_for(csv_abs, kind, **sel).features}
+            missing = [n for n in layout["point_labels"] if n.strip().lower() not in known]
+            if missing:
+                return f"no feature named {missing} in the table"
+    except (ValueError, AttributeError) as e:
+        return str(e)
+    errors = [r["error"] for r in recs if r.get("error")]
+    return errors[0] if errors and len(errors) == len(recs) else ""
 
 
 def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = None,
@@ -609,12 +666,7 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
             if not isinstance(value, dict):
                 return {}, 'rename must be {"old name": "new name", ...}'
             try:
-                from staplot import api as _api
-                names = ([c.name for c in _api.table_from_csv(csv_abs, **_sel({"columns": columns, "where": where,
-                                                                         "skip_rows": skip_rows})).columns]
-                         if kind not in _TWO_FACTOR_KINDS else None)
-            except ImportError:
-                names = None
+                names = _group_names(kind, csv_abs, columns, where, skip_rows) if kind not in _TWO_FACTOR_KINDS else None
             except Exception as e:
                 return {}, f"cannot read the groups of {csv_abs}: {e}"
             if names is not None:
@@ -682,6 +734,37 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
                 continue
             out[key] = False
             continue
+        elif key in ("paired", "effect_size", "risk_table"):
+            value = bool(value)
+            fits = {"paired": ("bar", "box", "violin"), "effect_size": _EFFECT_KINDS, "risk_table": ("survival",)}[key]
+            if kind not in fits:
+                return {}, (f"{key} applies to {', '.join(fits)} plots, not {kind}"
+                            + (" (a table with one row per subject and one column per condition is kind='paired')"
+                               if key == "paired" else ""))
+        elif key in ("fc_threshold", "p_threshold"):
+            if kind != "volcano":
+                return {}, f"{key} applies to volcano plots"
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return {}, f"{key} must be a number, not {value!r}"
+            if not 0 < value < (1 if key == "p_threshold" else 100):
+                return {}, ("p_threshold must be between 0 and 1 (0.05 by default)" if key == "p_threshold"
+                            else "fc_threshold is a log2 fold change above 0 (1 by default: twice as much)")
+        elif key == "point_labels":
+            if kind != "volcano":
+                return {}, "point_labels (the features named) applies to volcano plots"
+            if isinstance(value, (list, tuple)):
+                value = [str(v) for v in value]
+            elif str(value).strip().lower() == "none":
+                value = "none"
+            else:
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    return {}, 'point_labels is how many features to name (10), a list of names, or "none"'
+                if not 1 <= value <= 200:
+                    return {}, 'point_labels must be 1 to 200 ("none" names no feature)'
         elif key in ("show_n", "show_mean", "stats_text", "invert_y", "invert_x", "percent"):
             value = bool(value)
             if key == "stats_text" and value and kind not in _TWO_FACTOR_KINDS:
@@ -716,16 +799,13 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
                 out.pop(key, None)
                 continue
         elif key in ("control", "normalize"):
-            if key == "control" and kind not in ("bar", "box", "violin"):
-                return {}, "control (compare every group with one) applies to bar, box and violin plots"
+            if key == "control" and kind not in ("bar", "box", "violin", "survival", "roc"):
+                return {}, ("control (compare every group with one) applies to bar, box, violin and survival plots, "
+                            "and names the negative class of a roc plot")
             if key == "normalize" and kind not in ("bar", "box", "violin", "paired"):
                 return {}, "normalize (values as % of a group) applies to bar, box, violin and paired plots"
             try:
-                from staplot import api as _api
-                names = [c.name for c in _api.table_from_csv(csv_abs, **_sel({"columns": columns, "where": where,
-                                                                               "skip_rows": skip_rows})).columns]
-            except ImportError:
-                names = None
+                names = _group_names(kind, csv_abs, columns, where, skip_rows, key)
             except Exception as e:
                 return {}, f"cannot read the groups of {csv_abs}: {e}"
             if names is not None:
@@ -788,16 +868,12 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
                 out.pop(key, None)
                 continue
         elif key == "order":
-            if kind not in ("bar", "box", "violin", "paired"):
-                return {}, "order (the groups' order) applies to bar, box, violin and paired plots"
+            if kind not in ("bar", "box", "violin", "paired", "survival", "roc"):
+                return {}, "order (the groups' order) applies to bar, box, violin, paired, survival and roc plots"
             value = [str(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
             try:
-                from staplot import api as _api
                 # the groups as they are drawn: numbers (doses 0 / 10 / 100) can name them
-                names = [c.name for c in _api.drawn_table(_api.table_from_csv(csv_abs, **_sel(
-                    {"columns": columns, "where": where, "skip_rows": skip_rows})), kind).columns]
-            except ImportError:
-                names = None
+                names = _group_names(kind, csv_abs, columns, where, skip_rows)
             except Exception as e:
                 return {}, f"cannot read the groups of {csv_abs}: {e}"
             if names is not None:
@@ -810,6 +886,8 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
     # a broken y axis cannot take these (staplot refuses them; they used to be dropped
     # without a word, MCP check 2026-11-21): said now, before the plot is saved
     if out.get("ybreak"):
+        if kind in _SERIES_KINDS:
+            return {}, f"ybreak (a broken y axis) does not apply to a {kind} plot"
         clash = [k for k in ("y2", "invert_y", "log_y") if out.get(k)]
         if clash:
             return {}, (f"a broken y axis (ybreak) cannot be combined with {', '.join(clash)}: keep one "
@@ -899,8 +977,7 @@ def _check_colour_names(csv_abs: str, kind: str, colors, sel: dict) -> str:
         return ""
     try:
         from staplot import api as _api
-        table = (_api.grouped_table_from_csv(csv_abs, **sel) if kind in _TWO_FACTOR_KINDS
-                 else _api.table_from_csv(csv_abs, **sel))
+        table = _api.table_for(csv_abs, kind, **sel)
         _api._colors_by_name(table, kind, colors)
     except ImportError:
         return ""
@@ -911,7 +988,8 @@ def _check_colour_names(csv_abs: str, kind: str, colors, sel: dict) -> str:
 
 def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True,
                           stats_mode: str = "auto", label=None, columns=None, where=None, skip_rows=None,
-                          facet=None, facet_row=None, control=None, subject=None, order=None, rename=None):
+                          facet=None, facet_row=None, control=None, subject=None, order=None, rename=None,
+                          normalize=None, paired=None, fc_threshold=None, p_threshold=None):
     """(the figure's stats-provenance entry or None, a note for the reply, warnings) of a
     data plot: pairwise tests for bar/box/violin, two-way ANOVA for grouped, a
     correlation for scatter. Shared by add_data_plot and the GUI's dropped tables.
@@ -922,18 +1000,21 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
         from staplot import api as _api
         _ckw = _sel({"columns": columns, "where": where, "skip_rows": skip_rows, "subject": subject})
         # the settings that change what is tested, as the plot itself takes them
-        _shown = {k: v for k, v in (("control", control), ("order", order), ("rename", rename)) if v}
+        _shown = {k: v for k, v in (("control", control), ("order", order), ("rename", rename),
+                                    ("normalize", normalize), ("paired", paired), ("fc_threshold", fc_threshold),
+                                    ("p_threshold", p_threshold)) if v}
         if facet:
             recs = _api.facet_stats(csv_abs, kind, facet, facet_row, only_significant=only_significant,
                                     stats_mode=stats_mode, **_ckw, **_shown)
             entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
                      "facet": facet, "facet_row": facet_row, **_ckw,
                      "facets": {k: {f: r.get(f) for f in ("test", "omnibus", "comparisons", "effects",
-                                                         "split_comparisons", "within_x", "r", "p", "error")
-                                    if f in r}
+                                                         "split_comparisons", "within_x", "r", "r_ci", "p", "error",
+                                                         "effect_ci", "paired", "n_subjects", "groups", "curves",
+                                                         "n", "up", "down") if f in r}
                                 for k, r in recs.items()}}
             tests = sorted({str(r.get("test")) for r in recs.values() if r.get("test")})
-            return entry, f" — {len(recs)} facets, each tested ({', '.join(tests)})", []
+            return entry, f" — {len(recs)} facets" + (f", each tested ({', '.join(tests)})" if tests else ""), []
         rec = _api.csv_stats(csv_abs, kind, only_significant=only_significant, stats_mode=stats_mode,
                              **_ckw, **_shown)
         if kind == "stacked":
@@ -949,6 +1030,17 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
             ok = [f"{n}: EC50 {f['ec50']:.3g}" for n, f in fits.items() if "error" not in f]
             return (entry, (" — " + "; ".join(ok)) if ok else " (the fit did not converge)",
                     list(rec.get("warnings") or []))
+        elif kind in _SERIES_KINDS:
+            entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
+                     **{k: v for k, v in rec.items() if k != "sig_pairs"}, **_ckw}
+            if kind == "survival":
+                note = (f" — {rec['test']}, p={rec['omnibus']['p']:.3g}" if rec["test"] else " (one group: no test)"
+                        if len(rec["groups"]) < 2 else " (no test)")
+            elif kind == "volcano":
+                note = f" — {rec['up']} up, {rec['down']} down of {rec['n']}"
+            else:
+                note = " — " + "; ".join(f"{n}: AUC {c['auc']:.3f}" for n, c in rec["curves"].items())
+            return entry, note, list(rec.get("warnings") or [])
     except Exception as e:
         return None, f" (stats provenance skipped: {type(e).__name__})", []
     if not rec or "error" in rec:
@@ -966,7 +1058,8 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
     warnings: list[str] = []
     if kind in ("bar", "box", "violin", "paired"):
         entry.update(omnibus=rec.get("omnibus"), correction=rec.get("correction"),
-                     normality=rec.get("normality"), comparisons=rec.get("comparisons"))
+                     normality=rec.get("normality"), comparisons=rec.get("comparisons"),
+                     **{k: rec[k] for k in ("effect_ci", "paired", "n_subjects") if rec.get(k)})
         if rec.get("warnings"):
             entry["warnings"] = rec["warnings"]
         note = f" — {rec.get('test')}, {len(rec.get('sig_pairs', []))} significant pair(s) bracketed"
@@ -982,7 +1075,7 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
             note += ", the groups compared at each x level (stars)"
     elif kind == "scatter":
         entry.update(r=rec.get("r"), r2=rec.get("r2"), p=rec.get("p"), n=rec.get("n"),
-                     x=rec.get("x"), y=rec.get("y"))
+                     x=rec.get("x"), y=rec.get("y"), **({"r_ci": rec["r_ci"]} if rec.get("r_ci") else {}))
         note = f" — {rec.get('test')} r={rec.get('r'):.3g}, p={rec.get('p'):.3g}"
     return entry, note, warnings
 
@@ -1258,6 +1351,12 @@ def add_data_plot(
     text_pt: dict[str, float | None] | None = None,
     text_font: dict[str, str | None] | None = None,
     facet_panels: bool = False,
+    paired: bool | None = None,
+    effect_size: bool | None = None,
+    risk_table: bool | None = None,
+    fc_threshold: float | None = None,
+    p_threshold: float | None = None,
+    point_labels: int | str | list[str] | None = None,
 ) -> str:
     """Add a **data-plot panel** rendered from a CSV of measurements — a real
     statistical chart (bar / box / violin / scatter / grouped bar) as a figure
@@ -1311,6 +1410,12 @@ def add_data_plot(
       p-values stay those of the whole test.
     *stats_text*: grouped / split_violin / line: True writes the two-way ANOVA under the
       axes ("show the ANOVA on the plot"); off by default, the plot shows stars only.
+    *subject*, *paired*, *effect_size*: as in edit_data_plot (several values per animal; the
+      same animals in every group; effect sizes in the caption).
+    Kinds with one row per subject or feature: *survival* (columns=[group (optional), time,
+      event: 1 = happened, 0 = censored]; *risk_table*=True: numbers at risk), *volcano*
+      (columns=[name (optional), log2 fold change, p]; *fc_threshold*, *p_threshold*,
+      *point_labels*), *roc* (columns=[true class, score, ...]; *control* = the negative class).
     The axis labels come from the table when not given: the value column's name on y
       (a long table, or columns=), the factor on x, the split / colour factor as the
       legend title.
@@ -1441,7 +1546,9 @@ def add_data_plot(
                                 "layers": layers, "y2": y2, "invert_y": invert_y, "invert_x": invert_x,
                                 "ybreak": ybreak, "y_step": y_step, "y_format": y_format, "log_base": log_base,
                                 "error_side": error_side, "percent": percent, "bins": bins, "cmap": cmap,
-                                "log_x": log_x},
+                                "log_x": log_x, "paired": paired, "effect_size": effect_size,
+                                "risk_table": risk_table, "fc_threshold": fc_threshold,
+                                "p_threshold": p_threshold, "point_labels": point_labels},
                                columns=columns, where=where, skip_rows=skip_rows)
     if bad:
         return f"ERROR: {bad}; nothing was added."
@@ -1460,6 +1567,7 @@ def add_data_plot(
         layout["subject"] = subject
     facets, bad = _plot_facet(csv_abs, {"facet": facet, "facet_row": facet_row, "facet_ncols": facet_ncols},
                               {}, skip_rows, where)
+    bad = bad or _plot_table_error(kind, csv_abs, _ckw, layout, facets.get("facet"))
     if bad:
         return f"ERROR: {bad}; nothing was added."
     layout.update(facets)
@@ -1700,6 +1808,21 @@ def list_data_plot_kinds() -> str:
               "group, x, value (columns=['genotype', 'day', 'length'])."
             + "\n- grouped: bars by two factors with error bars and every point, a two-way ANOVA under them; "
               "legend inside / outside / none."
+            + "\n- survival: one row per subject, columns=[group (optional), time, event] (1 / yes / dead = it "
+              "happened, 0 / no / alive = censored); a tick per censored subject; the log-rank p on the plot; three "
+              "groups or more: each pair (or each against control=) with Bonferroni in the record; risk_table=True "
+              "writes the numbers at risk under the axis; order, rename, colors as for groups."
+            + "\n- volcano: one row per gene / protein, columns=[name (optional), log2 fold change, p]: give the "
+              "CORRECTED p-values when the table has them; fc_threshold (log2, 1), p_threshold (0.05), point_labels "
+              "(10 most significant, a list of names, or 'none'); colors={'Up': ..., 'Down': ...}, "
+              "rename={'Up': 'higher in KO'}. No test is run: it shows the table's p-values."
+            + "\n- roc: columns=[true class, score, ...], one curve per score with its AUC; the class is 0 / 1 (yes / "
+              "no), or two names with control= the negative one."
+            + "\n- the same animals in every group, several values each: subject='animal' and paired=True (paired / "
+              "repeated-measures test on the animals' means, joined by lines); only when the user says they are the "
+              "same animals."
+            + "\n- effect sizes with 95 % CI (difference of means, Hedges' g, omega squared): always in the record "
+              "of the statistics; effect_size=True also writes them in the caption."
             + "\n- facets (every kind): facet='day' draws one plot per day side by side, each with its own "
               "statistics and a shared y axis; facet_row='sex' a grid; facet_ncols per row."
             + "\n- colours: colors=[one per group]; element_colors={'points': 'black', 'median': 'red', "
@@ -2384,6 +2507,12 @@ def edit_data_plot(
     subject: str | None = None,
     text_pt: dict[str, float | None] | None = None,
     text_font: dict[str, str | None] | None = None,
+    paired: bool | None = None,
+    effect_size: bool | None = None,
+    risk_table: bool | None = None,
+    fc_threshold: float | None = None,
+    p_threshold: float | None = None,
+    point_labels: int | str | list[str] | None = None,
 ) -> str:
     """Change an existing **data-plot panel** (one made by add_data_plot from a CSV):
     switch its kind ("make it a violin plot", "a bar plot instead"), its error bars, its
@@ -2468,6 +2597,14 @@ def edit_data_plot(
       (several cells per animal): the groups are compared on the subjects' means (the
       subjects are the replicates), each subject's mean drawn as a large dot, a mixed
       model reported; needs columns=[group, value]; bar / box / violin. "" removes it.
+    *paired*: True with *subject* = the SAME animals are in every group (before / after, two
+      sides): their means are compared with the paired t-test / repeated-measures ANOVA (or
+      Wilcoxon / Friedman) and joined by lines. Only when the user says so: never guess it.
+    *effect_size*: True = the caption's statistics also give the effect sizes with 95 % CI
+      (difference of means, Hedges' g, omega squared); nothing changes on the plot.
+    *risk_table*: survival: the numbers at risk under the axis. *fc_threshold* (log2, 1),
+      *p_threshold* (0.05), *point_labels* (how many features are named, 10; a list of names;
+      "none"): volcano.
     *ybreak*: [low, high] = a BROKEN y axis jumping from low to high (one tall group
       flattening the others); [] removes it.
     *y_step*: distance between y ticks; *y_format*: "plain" | "sci" (×10ⁿ) | "percent" |
@@ -2475,7 +2612,8 @@ def edit_data_plot(
     *error_side*: "up" | "down" = one-sided error bars; "both" the default.
     Kinds stacked (percent=True: each bar 100 %; chi-square / Fisher test of the counts),
     dose_response (dose column then responses: 4-parameter logistic fit, EC50; log_x=False
-    for a linear dose axis), histogram (bins), heatmap (cmap).
+    for a linear dose axis), histogram (bins), heatmap (cmap); survival, volcano, roc need
+    their own columns (list_data_plot_kinds).
     *sheet*: another sheet of the Excel workbook (name or number from 1), or another
       table / SQL query of an SQLite database.
     *group_path* / *image_index*: the panel, as for the other image tools.
@@ -2560,8 +2698,19 @@ def edit_data_plot(
             return (f"ERROR: a {new['kind']} plot needs a table with two factors and a value column "
                     f"({e}). Nothing was changed.")
     current = {k: spec.get(k) for k in PLOT_LAYOUT_KEYS}
-    if new["kind"] not in ("bar", "box", "violin", "split_violin", "paired"):
+    if new["kind"] not in ("bar", "box", "violin", "split_violin", "paired", "survival", "roc"):
         current.pop("order", None)              # a group order means nothing for scatter / grouped
+    if new["kind"] != spec["kind"] and {new["kind"], spec["kind"]} & set(_SERIES_KINDS):
+        # another sort of table: its groups are not the former ones
+        for k in ("order", "control", "pairs", "rename", "normalize", "layers", "y2", "ybreak"):
+            current.pop(k, None)
+        if isinstance(new.get("colors"), dict):
+            new["colors"] = None
+    # what only the former kind takes, and a paired test without its subjects
+    for k, kinds in (("paired", ("bar", "box", "violin")), ("effect_size", _EFFECT_KINDS), ("risk_table", ("survival",)),
+                     ("fc_threshold", ("volcano",)), ("p_threshold", ("volcano",)), ("point_labels", ("volcano",))):
+        if new["kind"] not in kinds or (k == "paired" and not new["subject"]):
+            current.pop(k, None)
     layout, bad = _plot_layout(new["kind"], new["csv"],
                                {"aspect": aspect, "width": width, "height": height, "font_scale": font_scale,
                                 "order": order, "ylim": ylim, "log_y": log_y,
@@ -2574,13 +2723,16 @@ def edit_data_plot(
                                 "layers": layers, "y2": y2, "invert_y": invert_y, "invert_x": invert_x,
                                 "ybreak": ybreak, "y_step": y_step, "y_format": y_format, "log_base": log_base,
                                 "error_side": error_side, "percent": percent, "bins": bins, "cmap": cmap,
-                                "log_x": log_x}, current,
+                                "log_x": log_x, "paired": paired, "effect_size": effect_size,
+                                "risk_table": risk_table, "fc_threshold": fc_threshold,
+                                "p_threshold": p_threshold, "point_labels": point_labels}, current,
                                columns=new["columns"], where=new["where"], skip_rows=new["skip_rows"])
     if bad:
         return f"ERROR: {bad}. Nothing was changed."
     layout.update(_sel(new))
     facets, bad = _plot_facet(new["csv"], {"facet": facet, "facet_row": facet_row, "facet_ncols": facet_ncols},
                               spec, new["skip_rows"], new["where"])
+    bad = bad or _plot_table_error(new["kind"], new["csv"], _sel(new), layout, facets.get("facet"))
     if bad:
         return f"ERROR: {bad}. Nothing was changed."
     for k in _FACET_KEYS:
@@ -2661,7 +2813,7 @@ def edit_data_plot(
     _update_plot_stats(pyf_path, spec, new, facets, layout)
     changed = font_note + [f"{k} {spec.get(k)!r} -> {new.get(k)!r}" for k in
                ("kind", "error", "annotate_stats", "only_significant", "stats_mode", "title", "ylabel", "xlabel", "csv",
-                "columns", "where", "skip_rows") + _FACET_KEYS
+                "columns", "where", "skip_rows", "subject") + _FACET_KEYS
                + PLOT_LAYOUT_KEYS + ("show_ylabel", "show_xlabel", "show_points")
                if spec.get(k) != new.get(k)]
     if colors is not None:
@@ -3428,6 +3580,8 @@ def _plot_group_count(script: str) -> int | None:
                               if str(c).lower() not in facets]
         if spec["kind"] in _TWO_FACTOR_KINDS:
             return len(_api.grouped_table_from_csv(spec["csv"], **sel).row_labels) or None
+        if spec["kind"] in _SERIES_KINDS:           # a volcano plot: up and down, the others stay grey
+            return 2 if spec["kind"] == "volcano" else len(_api.table_for(spec["csv"], spec["kind"], **sel).columns)
         return len(_api.table_from_csv(spec["csv"], **sel).columns) or None
     except Exception:
         return None
@@ -3645,8 +3799,8 @@ _STATS_FIELDS = ("csv", "kind", "annotate_stats", "only_significant", "stats_mod
                  "columns", "where", "skip_rows", "subject") + tuple(_FACET_KEYS)
 
 
-# the layout settings that change what is tested, or the names it is said with
-_TESTED_LAYOUT = ("control", "order", "rename")
+# the layout settings that change what is tested, or the names and units it is said with
+_TESTED_LAYOUT = ("control", "order", "rename", "normalize", "paired", "fc_threshold", "p_threshold")
 
 
 def _update_plot_stats(pyf_path, old: dict, new: dict, facets: dict, layout: dict):

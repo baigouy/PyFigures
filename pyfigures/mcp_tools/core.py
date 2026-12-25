@@ -1520,8 +1520,8 @@ def recalibration_refusal(img: ET.Element, new_value, confirm: bool, name: str =
             f"calibration, so every scale bar and measurement on it would be wrong. The pixel size "
             f"comes from the acquisition: never change it to make panels 'match' or 'look the same "
             f"magnification'. For the same magnification, the panels must be shown at the same "
-            f"physical scale: check_scale_consistency says how wide each panel would have to be; "
-            f"cropping (transform_image) or the row arrangement changes that; same-length scale bars "
+            f"physical scale: match_physical_scale does it by cropping, check_scale_consistency "
+            f"measures it; same-length scale bars "
             f"let readers compare. Only if the USER says the calibration itself is wrong (e.g. 'the "
             f"pixel size is really 0.2 µm'), call again with confirm_recalibration=True. "
             f"Nothing was changed.")
@@ -3204,8 +3204,9 @@ def _keep_links():
     dropped the box-inset links of the whole figure, so an inset no longer followed its
     box and the box could be removed under it (MCP check 2026-11-21)."""
     try:
-        from pyfigures import connectors
+        from pyfigures import annotation_hooks, connectors
         connectors.install()
+        annotation_hooks.install()
     except Exception as e:                       # never block a tool on it
         print(f"pyfigures-mcp: link fields not kept ({type(e).__name__}: {e})", file=sys.stderr)
 

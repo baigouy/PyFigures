@@ -2195,3 +2195,132 @@ def remove_label_row(pyf_path: str, group_path: list[int]) -> str:
     root.remove(grp)
     _save(tree, pyf_path, recompute=True)
     return f"Label-row group {group_path} removed."
+
+
+@mcp.tool()
+def match_physical_scale(
+    pyf_path: str,
+    panels: list[str | list[int]] | None = None,
+    method: str = "crop",
+    um_per_mm: float | None = None,
+    trust_1_um_per_px: bool = False,
+) -> str:
+    """Show image panels at the same physical scale (same µm per mm on the page: "same magnification").
+
+    Pixel sizes are never changed; the panels are cropped, centred on what they show now.
+
+    *panels*: letters ("B"), "#3" (third panel in reading order) or [group..., image index];
+      default: every calibrated image panel. A named panel without a pixel size is refused;
+      by default such panels are left out and named in the reply.
+    *method*: "crop" = every panel keeps its place and size on the page: the most magnified
+      one stays as it is and the others are cropped to its scale. "resize" = rows that are too
+      magnified are made narrower first, so only differences INSIDE a row are cropped (the
+      panels of a row share one height); the rows then have different widths.
+    *um_per_mm*: the scale wanted, e.g. 10 = 1 mm on the page shows 10 µm (default: the
+      smallest change). Useful to give several figures the same scale.
+    *trust_1_um_per_px*: a stored size of exactly 1 is what an image without calibration
+      reads as, so it does not count; True only if the USER says it really is 1 µm per pixel.
+
+    The reply says what each panel lost: tell the user. check_scale_consistency only measures.
+
+    Example::
+
+        match_physical_scale("fig.pyf", panels=["A", "C"])
+    """
+    from .. import same_scale
+    if method not in ("crop", "resize"):
+        return f"ERROR: method must be 'crop' or 'resize', not {method!r}. Nothing was changed."
+    if um_per_mm is not None and not (math.isfinite(um_per_mm) and um_per_mm > 0):
+        return "ERROR: um_per_mm must be a positive number. Nothing was changed."
+    if panels is not None and not panels:
+        return "ERROR: panels is empty: name the panels, or leave it out for every calibrated panel. Nothing was changed."
+    with open(pyf_path, encoding="utf-8") as f:
+        before = f.read()
+    tree, root = _load(pyf_path)
+    try:
+        chosen, left_out, changed = same_scale.match(root, panels, method, um_per_mm, trust_1_um_per_px)
+    except same_scale.ScaleError as e:
+        return f"ERROR: {e}"
+    if changed:
+        _save(tree, pyf_path, recompute=True)
+    # measured again on the saved file: never reported from the computation alone
+    scales = same_scale.measure(_load(pyf_path)[1], chosen)
+    off = max(scales) / min(scales) - 1
+    if changed and off > 2 * max(c.tolerance() for c in chosen):
+        _atomic_write_text(pyf_path, before)
+        return (f"ERROR: the panels could not be brought closer than {off:.1%} to one scale in this layout; "
+                "the figure was put back as it was.")
+    skipped = ("\nLeft out: " + "; ".join(f"{p.name}: {why}" for p, why in left_out) + ".") if left_out else ""
+    mean = sum(scales) / len(scales)
+    scale = f"1 mm on the page shows {mean:.4g} µm (the panels agree within {max(off, 0.0001):.2%}, whole pixels)"
+    if not changed:
+        return f"Already at the same scale, nothing was changed: {scale}.{skipped}"
+    from .app import _warn
+    for c in chosen:
+        n = same_scale.hidden_annotations(c)
+        if n:
+            _warn(f"{c.panel.name}: {n} drawing(s) or text(s) are now outside what it shows.")
+        if same_scale.bar_too_long(c):
+            _warn(f"{c.panel.name}: its scale bar is longer than what it shows now; use a shorter bar "
+                  "(set_scale_bar_all gives every panel the same).")
+    lines = "\n".join("- " + same_scale.describe(c) for c in chosen)
+    narrower = " The rows were made narrower." if method == "resize" else ""
+    return f"Same scale: {scale}.{narrower}\n{lines}{skipped}"
+
+
+@mcp.tool()
+def add_time_stamps(
+    pyf_path: str,
+    panels: list[str | list[int]] | None = None,
+    interval: float | None = None,
+    unit: str | None = None,
+    start: float = 0.0,
+    time_zero: int = 0,
+    corner: str = "top right",
+    color: str | int = "auto",
+    font_pt: float | None = None,
+) -> str:
+    """Write the time of the frame shown on time-lapse panels: "0 min", "5 min", "10 min"...
+
+    time = *start* + (frame shown - *time_zero*) x interval. Stamping again replaces the stamps
+    (a montage's own ones too). add_stack_montage makes a montage with stamps in one call.
+
+    *panels*: letters ("B"), "#3" (third panel in reading order) or [group..., image index];
+      default: every panel showing an image file with a time axis.
+    *interval*, *unit*: time between two frames, in "s", "min", "h" (or "ms"). Default: the
+      file's own interval; *unit* alone converts it. Never guess an interval: ask the user.
+    *start*: time of frame *time_zero*, in the same unit (-10 for 10 min before treatment).
+    *time_zero*: the frame (0 = the first of the file) whose time is *start*.
+    *corner*: "top left", "top right", "bottom left" or "bottom right".
+    *color*: "auto" = white or black, whichever reads on the image; or a name / #rrggbb.
+    *font_pt*: true size on the page; default the size of the figure's other labels.
+    """
+    from .. import time_stamps
+    err = _corner_error(corner)
+    if err:
+        return f"ERROR: {err}. Nothing was changed."
+    words = str(corner).lower().replace("-", " ").replace("_", " ").split()
+    corner = " ".join(sorted(words, key=lambda w: w in ("left", "right")))
+    if unit is not None:
+        known = time_stamps.unit_name(unit)
+        if known is None:
+            return f"ERROR: unit must be s, min or h (or ms), not {unit!r}. Nothing was changed."
+        unit = known
+    if interval is not None and not (math.isfinite(interval) and interval > 0):
+        return "ERROR: interval must be a positive number. Nothing was changed."
+    if interval is not None and unit is None:
+        return "ERROR: give the unit of the interval (s, min or h). Nothing was changed."
+    if not math.isfinite(start) or (font_pt is not None and not (math.isfinite(font_pt) and font_pt > 0)):
+        return "ERROR: start must be a number and font_pt a positive number. Nothing was changed."
+    if panels is not None and not panels:
+        return "ERROR: panels is empty: name the panels, or leave it out for every time-lapse panel. Nothing was changed."
+    tree, root = _load(pyf_path)
+    try:
+        done, _skipped = time_stamps.add(root, panels, interval, unit, float(start), int(time_zero), corner, color,
+                                         font_pt)
+    except ValueError as e:            # StampError, or a colour that does not exist
+        text = str(e)
+        return f"ERROR: {text}" + ("" if "Nothing was changed" in text else " Nothing was changed.")
+    _save(tree, pyf_path)
+    return (f"Time stamps written ({corner}): " + "; ".join(f"{p.name}: {text}" for p, text in done)
+            + ". A stamp follows the frame its panel shows, also in an exported movie.")

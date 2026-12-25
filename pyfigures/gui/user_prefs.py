@@ -86,6 +86,22 @@ def save_share_at_start(value):
     _s().setValue('ui/share_at_start', bool(value))
 
 
+# ── File > Open recent ───────────────────────────────────────────────
+def load_recent_figures():
+    """Paths of the last figures opened or saved, newest first."""
+    import json
+    try:
+        paths = json.loads(_s().value('files/recent_figures', '[]', type=str))
+        return [p for p in paths if isinstance(p, str)]
+    except (ValueError, TypeError):
+        return []
+
+def save_recent_figures(paths):
+    # as JSON: QSettings gives a list of one path back as a plain text
+    import json
+    _s().setValue('files/recent_figures', json.dumps(list(paths)))
+
+
 # ── Adding images ────────────────────────────────────────────────────
 def load_max_project_z_stacks():
     """New Z stacks show their max projection (else the first slice)."""
