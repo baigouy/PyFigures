@@ -13,7 +13,9 @@ children a .pyfposter's root does — see PosterCanvas.suggested_filetype(),
 which picks .pyfalbum the moment a document has more than one plain page.
 """
 import io
+import math
 import os
+import re
 import xml.etree.ElementTree as ET
 
 from pyfigures.poster.poster_shapes import (
@@ -33,6 +35,52 @@ WRAPPED_TEXT_VERSION = '2'
 # the folder was moved, copied to another computer, or it is a source-data
 # bundle unzipped elsewhere — the relative one is tried. Older files without
 # rel_path load exactly as before.
+
+
+# characters an XML file cannot hold, even escaped (a backspace pasted in a text): written
+# as they are, they made the saved poster impossible to open
+_NOT_XML = re.compile('[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]')
+
+
+def _without_forbidden(root):
+    for elem in root.iter():
+        if elem.text:
+            elem.text = _NOT_XML.sub('', elem.text)
+        for key, value in elem.attrib.items():
+            elem.set(key, _NOT_XML.sub('', value))
+
+
+def _parse(path):
+    """The root element. A file saved with characters XML forbids (before 2026-12-26) opens
+    without them; any other damage is reported as before."""
+    try:
+        return ET.parse(path).getroot()
+    except ET.ParseError:
+        with open(path, 'rb') as f:
+            data = f.read()
+        try:
+            text = data.decode('utf-8')
+            clean = _NOT_XML.sub('', text)
+            if clean == text:
+                raise
+            return ET.fromstring(clean.encode('utf-8'))
+        except (UnicodeDecodeError, ET.ParseError):
+            pass
+        raise
+
+
+def _number(elem, name, default):
+    """The attribute *name* as a finite number; *default* when absent, "nan" or "inf"."""
+    value = float(elem.get(name) or default)
+    return value if math.isfinite(value) else default
+
+
+def _page_size(elem, prefix, default, path):
+    size = tuple(float(elem.get(f'{prefix}{side}_mm', d)) for side, d in zip(('width', 'height'), default))
+    if not all(math.isfinite(v) and v > 0 for v in size):
+        raise ValueError(f'{os.path.basename(str(path))} is damaged: its page size is '
+                         f'{size[0]:g} x {size[1]:g} mm')
+    return size
 
 
 def _rel(path, doc_dir):
@@ -62,6 +110,7 @@ def _write_atomic(tree, path):
     (crash, full disk, killed process) leaves the previous file intact
     instead of a truncated one."""
     from pyfigures.atomic_io import write_atomic
+    _without_forbidden(tree.getroot())
     buf = io.BytesIO()
     tree.write(buf, encoding='utf-8', xml_declaration=True)
     write_atomic(path, buf.getvalue(), fsync=True)
@@ -171,19 +220,19 @@ def _read_page_shapes(parent_elem, doc_dir=None):
         if child.tag == 'Background':
             background = PosterBackground(
                 _resolve(child.get('path'), child.get('rel_path'), doc_dir),
-                zoom=float(child.get('zoom', 1.0)),
-                pan_x_frac=float(child.get('pan_x_frac', 0.5)),
-                pan_y_frac=float(child.get('pan_y_frac', 0.5)),
+                zoom=_number(child, 'zoom', 1.0),
+                pan_x_frac=_number(child, 'pan_x_frac', 0.5),
+                pan_y_frac=_number(child, 'pan_y_frac', 0.5),
                 upright=child.get('upright') == '1',
             )
         elif child.tag == 'Text':
             shapes_to_draw.append(PosterText(
                 html=child.text or '',
-                x_mm=float(child.get('x_mm', 20.0)),
-                y_mm=float(child.get('y_mm', 20.0)),
-                width_mm=float(child.get('width_mm')) if child.get('width_mm') else None,
-                height_mm=float(child.get('height_mm')) if child.get('height_mm') else None,
-                theta=float(child.get('theta', 0.0)),
+                x_mm=_number(child, 'x_mm', 20.0),
+                y_mm=_number(child, 'y_mm', 20.0),
+                width_mm=_number(child, 'width_mm', None) if child.get('width_mm') else None,
+                height_mm=_number(child, 'height_mm', None) if child.get('height_mm') else None,
+                theta=_number(child, 'theta', 0.0),
                 group_id=child.get('group_id'),
                 style=child.get('style'),
                 font_size_pt=float(child.get('font_size_pt')) if child.get('font_size_pt') else None,
@@ -194,18 +243,18 @@ def _read_page_shapes(parent_elem, doc_dir=None):
                 path = _resolve(path, child.get('rel_path'), doc_dir)
             shapes_to_draw.append(PosterImage(
                 path=path,
-                x_mm=float(child.get('x_mm', 0.0)),
-                y_mm=float(child.get('y_mm', 0.0)),
-                width_mm=float(child.get('width_mm', 80.0)),
-                height_mm=float(child.get('height_mm', 60.0)),
-                theta=float(child.get('theta', 0.0)),
+                x_mm=_number(child, 'x_mm', 0.0),
+                y_mm=_number(child, 'y_mm', 0.0),
+                width_mm=_number(child, 'width_mm', 80.0),
+                height_mm=_number(child, 'height_mm', 60.0),
+                theta=_number(child, 'theta', 0.0),
                 frame=child.get('frame', 'none'),
                 caption=child.get('caption'),
                 group_id=child.get('group_id'),
-                crop_left=float(child.get('crop_left', 0.0)),
-                crop_top=float(child.get('crop_top', 0.0)),
-                crop_right=float(child.get('crop_right', 0.0)),
-                crop_bottom=float(child.get('crop_bottom', 0.0)),
+                crop_left=_number(child, 'crop_left', 0.0),
+                crop_top=_number(child, 'crop_top', 0.0),
+                crop_right=_number(child, 'crop_right', 0.0),
+                crop_bottom=_number(child, 'crop_bottom', 0.0),
                 source_pyf=_resolve(child.get('source_pyf'), child.get('source_pyf_rel'), doc_dir),
                 upright=child.get('upright') == '1',
             ))
@@ -249,14 +298,13 @@ def _check_version(root, path):
 
 
 def load_poster(canvas, path):
-    tree = ET.parse(path)
-    root = tree.getroot()
+    root = _parse(path)
     if root.tag != ROOT_TAG:
         raise ValueError(f'{path} is not a poster file (expected <{ROOT_TAG}>, found <{root.tag}>)')
     _check_version(root, path)
 
-    canvas.page_width_mm = float(root.get('page_width_mm', canvas.page_width_mm))
-    canvas.page_height_mm = float(root.get('page_height_mm', canvas.page_height_mm))
+    canvas.page_width_mm, canvas.page_height_mm = _page_size(
+        root, 'page_', (canvas.page_width_mm, canvas.page_height_mm), path)
     canvas.background, canvas.shapes_to_draw = _read_page_shapes(root, _doc_dir(path))
 
 
@@ -280,8 +328,7 @@ def save_album(canvas, path):
 
 
 def load_album(canvas, path):
-    tree = ET.parse(path)
-    root = tree.getroot()
+    root = _parse(path)
     if root.tag != ALBUM_ROOT_TAG:
         raise ValueError(f'{path} is not a poster album file '
                          f'(expected <{ALBUM_ROOT_TAG}>, found <{root.tag}>)')
@@ -291,11 +338,8 @@ def load_album(canvas, path):
     for child in root:
         if child.tag != 'Page':
             continue
-        page = PosterPage(
-            width_mm=float(child.get('width_mm', 210.0)),
-            height_mm=float(child.get('height_mm', 297.0)),
-            kind=child.get('kind', 'single'),
-        )
+        width_mm, height_mm = _page_size(child, '', (210.0, 297.0), path)
+        page = PosterPage(width_mm=width_mm, height_mm=height_mm, kind=child.get('kind', 'single'))
         page.background, page.shapes_to_draw = _read_page_shapes(child, _doc_dir(path))
         pages.append(page)
     if not pages:

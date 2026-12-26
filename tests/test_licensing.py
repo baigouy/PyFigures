@@ -124,6 +124,21 @@ def test_sources_are_packed_per_group_and_deduplicated(tmp_path):
         assert t.extractfile("ffmpeg/x264.tar.bz2").read() == b"x264.tar.bz2" * 10
 
 
+def test_two_sources_of_the_same_name_are_both_packed(tmp_path):
+    C = _collect()
+    comps = []
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "v1.0.tar.gz").write_bytes(name.encode())
+        comps.append({"name": name, "version": "1.0", "license": "MIT", "group": "python",
+                      "source": (tmp_path / name / "v1.0.tar.gz").as_uri()})
+    (tmp_path / "m.json").write_text(json.dumps(comps), encoding="utf-8")
+    C.sources(str(tmp_path / "out"), [str(tmp_path / "m.json")])
+    with tarfile.open(tmp_path / "out" / "corresponding-source-python.tar") as t:
+        assert {n: t.extractfile(n).read() for n in t.getnames()} == {
+            "python/v1.0.tar.gz": b"one", "python/two-1.0-v1.0.tar.gz": b"two"}
+
+
 def test_source_downloads_survive_connection_resets(tmp_path, monkeypatch):
     # ffmpeg.org reset the connection during v0.2.1's release: 4 resets in a
     # row must not fail it

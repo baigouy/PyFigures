@@ -410,6 +410,26 @@ class PosterImage:
         sh = max(h * (1.0 - self.crop_top - self.crop_bottom), 1.0)
         return QRectF(sx, sy, sw, sh)
 
+    def reshaped(self):
+        """(width, height), as fractions of its box, at which a figure (source_pyf) is drawn
+        with its own proportions; None when it fills the box. A figure edited after it was
+        placed can have another shape: it was stretched into the box."""
+        if not self.source_pyf or self.is_template or self.width_mm <= 0 or self.height_mm <= 0:
+            return None
+        if self._vector is not None:
+            w, h = self._vector.size()
+        else:
+            pm = self.pixmap()
+            w, h = pm.width(), pm.height()
+        w *= 1.0 - self.crop_left - self.crop_right
+        h *= 1.0 - self.crop_top - self.crop_bottom
+        if w <= 0 or h <= 0:
+            return None
+        ratio = (w / h) / (self.width_mm / self.height_mm)
+        if abs(ratio - 1.0) <= 0.02:              # rounding to whole pixels
+            return None
+        return (1.0, 1.0 / ratio) if ratio > 1.0 else (ratio, 1.0)
+
     def paint(self, painter: QPainter, mm_to_px):
         scale = mm_to_px.scale
         center = self.center_mm()
@@ -424,7 +444,11 @@ class PosterImage:
                           rect_mm.width() * scale, rect_mm.height() * scale)
 
         outer_local = _local(self.outer_rect_mm())
-        img_local = _local(self.unrotated_rect_mm())
+        img_local = box_local = _local(self.unrotated_rect_mm())
+        shape = self.reshaped()
+        if shape is not None:
+            w, h = box_local.width() * shape[0], box_local.height() * shape[1]
+            img_local = QRectF(box_local.center().x() - w / 2.0, box_local.center().y() - h / 2.0, w, h)
 
         if self.frame != 'none':
             shadow_offset = 2.5
@@ -470,8 +494,8 @@ class PosterImage:
             device = painter.device()
             dpi = device.logicalDpiY() if device is not None and device.logicalDpiY() > 0 else 96
             size_local = max(6.0, outer_local.height() * 0.09) * 96.0 / 72.0
-            caption_rect = QRectF(outer_local.left(), img_local.bottom(),
-                                  outer_local.width(), outer_local.bottom() - img_local.bottom())
+            caption_rect = QRectF(outer_local.left(), box_local.bottom(),
+                                  outer_local.width(), outer_local.bottom() - box_local.bottom())
             font.setPointSizeF(size_local * 72.0 / dpi)
             # a long caption shrinks to fit the strip instead of being cut
             width = QFontMetricsF(font, device).horizontalAdvance(self.caption)

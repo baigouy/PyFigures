@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import glob as _glob
 import json
+import math
 import os
 
 from pyfigures.poster.page_presets import PAGE_PRESETS, preset_size
@@ -76,6 +77,8 @@ def _unknown(d, allowed, where):
 def _num(v, where, positive=False):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise PosterRecipeError(f'{where}: expected a number, got {v!r}')
+    if not math.isfinite(v):
+        raise PosterRecipeError(f'{where}: expected a finite number, got {v!r}')
     if positive and v <= 0:
         raise PosterRecipeError(f'{where}: must be positive')
     return float(v)
@@ -283,6 +286,11 @@ def plan_recipe(recipe, recipe_path):
             raise PosterRecipeError(f'render: unsupported format {r_ext!r}')
     if 'web' in extras and not extras['web'].lower().endswith('.html'):
         raise PosterRecipeError('web: must end in .html')
+    sources = {os.path.normcase(path) for p in pages
+               for path in [i[0] for i in p['images']] + ([p['background']['path']] if p['background'] else [])}
+    for k, path in extras.items():
+        if os.path.normcase(path) in sources:
+            raise PosterRecipeError(f'{k}: {recipe[k]!r} is one of the pictures of the recipe')
     dpi = recipe.get('render_dpi', 300)
     if isinstance(dpi, bool) or not isinstance(dpi, int) or not (1 <= dpi <= 2400):
         raise PosterRecipeError('render_dpi: an integer between 1 and 2400')

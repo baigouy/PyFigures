@@ -361,10 +361,14 @@ def sources(out_dir, manifests):
     for group, comps in sorted(by_group.items()):
         tar_path = os.path.join(out_dir, f"corresponding-source-{group}.tar")
         with tarfile.open(tar_path, "w") as tar:
+            used = set()
             for c in comps:
                 fname = re.sub(r"[^A-Za-z0-9._+-]", "_", c["source"].rstrip("/").split("/")[-1])
                 if group == "ffmpeg" and c["name"] == "pyav-ffmpeg build scripts":
                     fname = f"pyav-ffmpeg-{c['version']}.tar.gz"
+                if fname in used:           # two projects' "v1.0.tar.gz": both are kept
+                    fname = re.sub(r"[^A-Za-z0-9._+-]", "_", f"{c['name']}-{c['version']}-{fname}")
+                used.add(fname)
                 path = os.path.join(work, fname)
                 try:
                     # 5 tries: ffmpeg.org resets connections now and then

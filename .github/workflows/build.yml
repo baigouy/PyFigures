@@ -265,7 +265,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     if: >-
-      ${{ !cancelled() && ((inputs.run_id && startsWith(inputs.tag, 'v'))
+      ${{ !cancelled() && (inputs.run_id
       || (needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/'))) }}
 
     permissions:
@@ -275,6 +275,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # an earlier run: its commit, the tag and the package version must match, and all
+      # its apps must have been built (a wrong number published another version's apps)
+      - name: Check that the run, the tag and the version match
+        if: inputs.run_id
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/check_release_run.py
 
       - name: Download the executables
         uses: actions/download-artifact@v4

@@ -36,8 +36,31 @@ from pyfigures import temp_folders as _temp_folders
 _POSTER_FRAME_STYLES = ("none", "simple", "polaroid")
 
 
+def _figures_of(op_args):
+    """The .pyf figures one subcommand may draw: the one it is given, those of its poster."""
+    found = [a for a in op_args[1:] if a.lower().endswith(".pyf")]
+    poster = op_args[1] if len(op_args) > 1 else ""
+    if op_args[0] in _DRAWING_OPS and os.path.isfile(poster):
+        try:
+            found += [e.get("source_pyf") for e in ET.parse(poster).iter("Image") if e.get("source_pyf")]
+        except (ET.ParseError, OSError):
+            pass                     # the subcommand reports it
+    return [p for p in dict.fromkeys(found) if os.path.isfile(p)]
+
+
+_DRAWING_OPS = ("render", "render-album", "print-current-page", "print-album", "export-source-data")
+
+
+def _allowing(op_args, allow_scripts):
+    return [*op_args, "--allow-scripts"] if allow_scripts else op_args
+
+
 def _run_poster_op(op_args: list[str], timeout: int = 120):
     """Run one poster_headless.py subcommand. Returns (ok, parsed_json_or_message)."""
+    from pyfigures import script_trust
+    if script_trust._accepted:     # what runs in this process (the open window) may run in the other
+        from pyfigures.poster.poster_trust import remember_accepted
+        remember_accepted(_figures_of(op_args))
     cmd = [sys.executable, "-m", "pyfigures.poster.poster_headless", *op_args]
     env = dict(os.environ)
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -237,7 +260,7 @@ def add_poster_image(poster_path: str, image_path: str,
                      x_mm: float | None = None, y_mm: float | None = None,
                      width_mm: float | None = None, height_mm: float | None = None,
                      theta: float = 0.0, frame: str = "none", caption: str | None = None,
-                     page: int | None = None) -> str:
+                     page: int | None = None, allow_scripts: bool = False) -> str:
     """Add one photo to a poster page, freely positioned and rotated.
 
     *image_path* may also be a .pyf scientific figure: it is shown from a
@@ -245,6 +268,9 @@ def add_poster_image(poster_path: str, image_path: str,
     remembered, so PDF/SVG exports draw the figure itself as vectors with its
     images at native resolution, and export_poster_source_data nests that
     figure's own source-data bundle.
+
+    *allow_scripts*: a figure's panel scripts that PyFigures did not write do not
+    run until the user says yes: ask them, then call again with allow_scripts=true.
 
     Rotation (theta, degrees) grows the image's bounding box instead of
     cropping it — the whole photo stays visible, tilted, which is the opposite
@@ -280,7 +306,7 @@ def add_poster_image(poster_path: str, image_path: str,
         args += ["--caption", caption]
     if page is not None:
         args += ["--page", str(page)]
-    return _poster_result(*_run_poster_op(args))
+    return _poster_result(*_run_poster_op(_allowing(args, allow_scripts)))
 
 
 _POSTER_TEXT_STYLES = ("h1", "h2", "h3", "body", "caption")
@@ -698,7 +724,7 @@ def sketch_poster_layout(poster_path: str, layout_name: str, margin_mm: float = 
 
 @mcp.tool()
 def fill_poster_template_slot(poster_path: str, index: int, image_path: str,
-                              page: int | None = None) -> str:
+                              page: int | None = None, allow_scripts: bool = False) -> str:
     """Fill one empty template slot (see sketch_poster_layout / the
     `is_template` field from list_poster_images) with a real photo.
 
@@ -708,11 +734,12 @@ def fill_poster_template_slot(poster_path: str, index: int, image_path: str,
     currently an empty template slot (use set_poster_image_frame or
     remove_poster_image/add_poster_image for an already-filled image instead).
     *page* targets one page of a multi-page album (0-based).
+    *allow_scripts*: see add_poster_image.
     """
     args = ["fill-slot", poster_path, str(index), image_path]
     if page is not None:
         args += ["--page", str(page)]
-    return _poster_result(*_run_poster_op(args))
+    return _poster_result(*_run_poster_op(_allowing(args, allow_scripts)))
 
 
 @mcp.tool()
@@ -729,7 +756,8 @@ def ungroup_poster_images(poster_path: str, index: int, page: int | None = None)
 
 
 @mcp.tool()
-def render_poster(poster_path: str, out_path: str, dpi: int = 300, page: int | None = None) -> str:
+def render_poster(poster_path: str, out_path: str, dpi: int = 300, page: int | None = None,
+                  allow_scripts: bool = False) -> str:
     """Render one page of a poster/album to a final image file — the
     shippable deliverable for that page. For a multi-page photo album's
     whole book as one multi-page PDF, use render_poster_album instead.
@@ -739,26 +767,28 @@ def render_poster(poster_path: str, out_path: str, dpi: int = 300, page: int | N
     page to render (0-based, see list_poster_pages); omit it for a plain
     single-page poster, or to render page 0 of an album. Returns the absolute
     output path as JSON. To preview without writing a permanent file, use
-    preview_poster.
+    preview_poster. *allow_scripts*: see add_poster_image.
     """
     args = ["render", poster_path, out_path, "--dpi", str(int(dpi))]
     if page is not None:
         args += ["--page", str(page)]
-    ok, payload = _run_poster_op(args)
+    ok, payload = _run_poster_op(_allowing(args, allow_scripts))
     return _poster_result(ok, payload)
 
 
 @mcp.tool()
-def render_poster_album(poster_path: str, out_path: str, dpi: int = 300) -> str:
+def render_poster_album(poster_path: str, out_path: str, dpi: int = 300,
+                        allow_scripts: bool = False) -> str:
     """Render every page of a multi-page photo-album document as one
     multi-page PDF — front cover, every interior spread, back cover, each
     sized to its own page (a spread becomes one double-width PDF page, the
     print convention for a photobook spread). For a single page instead
     (including a plain one-page poster), use render_poster.
 
-    Returns the absolute output path and page_count as JSON.
+    Returns the absolute output path and page_count as JSON. *allow_scripts*: see add_poster_image.
     """
-    ok, payload = _run_poster_op(["render-album", poster_path, out_path, "--dpi", str(int(dpi))])
+    args = ["render-album", poster_path, out_path, "--dpi", str(int(dpi))]
+    ok, payload = _run_poster_op(_allowing(args, allow_scripts))
     return _poster_result(ok, payload)
 
 
@@ -792,35 +822,39 @@ def preview_poster(poster_path: str, dpi: int = 100, max_dimension: int = 1400,
 
 
 @mcp.tool()
-def export_poster_print_ready(poster_path: str, out_path: str, format: str = "tiff",
+def export_poster_print_ready(poster_path: str, out_path: str, format: str | None = None,
                               color_mode: str = "cmyk", dpi: int = 300,
-                              page: int | None = None) -> str:
+                              page: int | None = None, allow_scripts: bool = False) -> str:
     """Print-ready export of one page of a poster/album — for a whole
     multi-page document at once, use export_poster_album_print_ready
     instead.
 
-    *format* is "tiff"/"eps" (raster, naive non-colour-managed RGB->CMYK
+    *format* (default: the one *out_path* is named for, else tiff) is "tiff"/"eps" (raster, naive non-colour-managed RGB->CMYK
     conversion when *color_mode*="cmyk" — no ICC profile, fine for
     layout/proofing, not colour-critical print) or "pdf"/"svg" (vector,
     always RGB — Qt has no CMYK writer for either, *color_mode* is ignored).
     *page* picks which page (0-based, see list_poster_pages); omit it for a
     plain single-page poster. Returns the output path/format/dpi as JSON.
+    *allow_scripts*: see add_poster_image.
     """
-    format = format.lower()
-    if format not in ("tiff", "eps", "pdf", "svg"):
+    format = (format or "").lower()
+    if format and format not in ("tiff", "eps", "pdf", "svg"):
         return "ERROR: format must be one of tiff/eps/pdf/svg"
     if color_mode.lower() not in ("cmyk", "rgb"):
         return "ERROR: color_mode must be 'cmyk' or 'rgb'"
-    args = ["print-current-page", poster_path, out_path, "--format", format,
+    args = ["print-current-page", poster_path, out_path,
             "--color-mode", color_mode.lower(), "--dpi", str(int(dpi))]
+    if format:
+        args += ["--format", format]
     if page is not None:
         args += ["--page", str(page)]
-    return _poster_result(*_run_poster_op(args))
+    return _poster_result(*_run_poster_op(_allowing(args, allow_scripts)))
 
 
 @mcp.tool()
-def export_poster_album_print_ready(poster_path: str, out_path: str, format: str = "tiff",
-                                    color_mode: str = "cmyk", dpi: int = 300) -> str:
+def export_poster_album_print_ready(poster_path: str, out_path: str, format: str | None = None,
+                                    color_mode: str = "cmyk", dpi: int = 300,
+                                    allow_scripts: bool = False) -> str:
     """Print-ready export of the WHOLE poster/album document (every page,
     front cover through back cover) — for one page only, use
     export_poster_print_ready instead.
@@ -830,20 +864,24 @@ def export_poster_album_print_ready(poster_path: str, out_path: str, format: str
     "svg" have no standard multi-page container print software reliably
     accepts, so *out_path* is instead treated as a folder: one numbered file
     per page (page_01_<kind>.<ext>, cmyk for tiff/eps if requested) plus a
-    manifest.json. Returns JSON describing what was written.
+    manifest.json. Default: pdf when *out_path* ends in .pdf, else tiff.
+    Returns JSON describing what was written. *allow_scripts*: see add_poster_image.
     """
-    format = format.lower()
-    if format not in ("tiff", "eps", "pdf", "svg"):
+    format = (format or "").lower()
+    if format and format not in ("tiff", "eps", "pdf", "svg"):
         return "ERROR: format must be one of tiff/eps/pdf/svg"
     if color_mode.lower() not in ("cmyk", "rgb"):
         return "ERROR: color_mode must be 'cmyk' or 'rgb'"
-    args = ["print-album", poster_path, out_path, "--format", format,
+    args = ["print-album", poster_path, out_path,
             "--color-mode", color_mode.lower(), "--dpi", str(int(dpi))]
-    return _poster_result(*_run_poster_op(args))
+    if format:
+        args += ["--format", format]
+    return _poster_result(*_run_poster_op(_allowing(args, allow_scripts)))
 
 
 @mcp.tool()
-def export_poster_source_data(poster_path: str, out_dir: str, dpi: int = 300) -> str:
+def export_poster_source_data(poster_path: str, out_dir: str, dpi: int = 300,
+                              allow_scripts: bool = False) -> str:
     """Assemble a **Source Data bundle** for a poster/album — the consolidation
     equivalent of export_source_data, but for a whole poster/photo-album
     document instead of one .pyf figure.
@@ -865,17 +903,19 @@ def export_poster_source_data(poster_path: str, out_dir: str, dpi: int = 300) ->
     panels/scripts/CSVs, not just the flattened image actually on the page.
 
     Returns JSON summarising what was bundled (including nested_pyf_bundles,
-    the count of figures consolidated this way).
+    the count of figures consolidated this way). Its output_dir is a new folder
+    inside *out_dir* when that one holds another poster or bundle. *allow_scripts*: see add_poster_image.
     """
     # Longer timeout than the other poster ops: each nested .pyf bundle
     # (see above) re-renders that figure through the normal export path,
     # which can add up across an album with several flattened figures.
     return _poster_result(*_run_poster_op(
-        ["export-source-data", poster_path, out_dir, "--dpi", str(int(dpi))], timeout=600))
+        _allowing(["export-source-data", poster_path, out_dir, "--dpi", str(int(dpi))], allow_scripts),
+        timeout=600))
 
 
 @mcp.tool()
-def build_poster_from_recipe(recipe_path: str) -> str:
+def build_poster_from_recipe(recipe_path: str, allow_scripts: bool = False) -> str:
     """Build a whole poster or photo album from a declarative **recipe** file
     (YAML or JSON) in one call — pages, backgrounds, photos (files or glob
     patterns), how each page's photos are arranged, and text boxes; optionally
@@ -904,9 +944,9 @@ def build_poster_from_recipe(recipe_path: str) -> str:
     y_mm, theta, width_mm (where it wraps), font_size_pt}``; ``page`` may be
     "A0 landscape" or ``{width_mm, height_mm}``. Unknown keys, missing files and empty globs are
     errors reported before anything is written. Full reference:
-    pyfigures/poster/poster_recipe.py and docs/poster.md.
+    pyfigures/poster/poster_recipe.py and docs/poster.md. *allow_scripts*: see add_poster_image.
     """
-    return _poster_result(*_run_poster_op(["build", recipe_path], timeout=600))
+    return _poster_result(*_run_poster_op(_allowing(["build", recipe_path], allow_scripts), timeout=600))
 
 
 @mcp.tool()

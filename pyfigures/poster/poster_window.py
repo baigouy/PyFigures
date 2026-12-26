@@ -973,7 +973,7 @@ class PosterWindow(QMainWindow):
             return
         import subprocess
         cmd = [sys.executable, '-m', 'pyfigures.poster.poster_headless', 'export-source-data',
-              self.canvas.file_path, out_dir]
+              self.canvas.file_path, out_dir, '--allow-scripts']      # asked just above
         # UTF-8 both ways: a file name outside the Windows code page (Ω, 中) ended the export
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                               env=dict(os.environ, PYTHONIOENCODING='utf-8'))
@@ -987,7 +987,8 @@ class PosterWindow(QMainWindow):
         QMessageBox.information(
             self, 'Source-data bundle',
             f"Wrote {result.get('n_files', '?')} file(s) "
-            f"({result.get('nested_pyf_bundles', 0)} nested .pyf bundle(s)) to:\n{result.get('output_dir', out_dir)}")
+            f"({result.get('nested_pyf_bundles', 0)} nested .pyf bundle(s)) to:\n{result.get('output_dir', out_dir)}"
+            + ''.join(f'\n\n{w}' for w in result.get('warnings', [])))
 
     def export_web_album(self):
         """A single self-contained .html photo book (see
@@ -1008,6 +1009,7 @@ class PosterWindow(QMainWindow):
             f"Wrote a {result['page_count']}-page photo book to:\n{path}\n\n"
             "Open it in any browser, or share the file directly — everything "
             "needed to view it is inside.")
+        self._tell_export_warnings()
 
     # ---- automatic arrangement -------------------------------------------------
     # Same pure functions the headless MCP tools use (pyfigures.poster.poster_layouts)

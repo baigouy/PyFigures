@@ -90,6 +90,10 @@ Recipe: build a whole poster/album from a YAML/JSON description (pages,
 backgrounds, photos or globs, arrangement, text) — see poster_recipe.py.
 
     python -m pyfigures.poster.poster_headless build <recipe.yaml>
+
+Scripts: a figure (.pyf) whose panel scripts PyFigures did not write, and nobody allowed
+on this computer, is not drawn: the poster keeps its stored picture and the answer says so
+(see poster_trust.py). --allow-scripts, on every command that draws figures, allows them.
 """
 from __future__ import annotations
 
@@ -283,6 +287,10 @@ def op_create(args, album=False):
         if not args.poster.lower().endswith(('.pyfposter', '.pyfalbum')):
             raise ValueError('a poster is saved as .pyfposter (or .pyfalbum once it has '
                              'several pages)')
+        if _os.path.exists(args.poster):
+            # it was opened and saved again, the page size asked for ignored
+            raise FileExistsError(f'{_os.path.abspath(args.poster)} already exists: '
+                                  'choose another name, or change that poster with the other tools')
     canvas = _canvas_from(args.poster, page_width_mm=w, page_height_mm=h, create=True)
     if album:
         canvas.new_document(w or 210.0, h or 297.0, album=True)
@@ -756,11 +764,33 @@ def op_render_album(args):
     return {'ok': True, 'path': out_path, 'page_count': len(canvas.pages), **_missing_warning(canvas)}
 
 
+_PRINT_EXTS = {'.tif': 'tiff', '.tiff': 'tiff', '.eps': 'eps', '.pdf': 'pdf', '.svg': 'svg'}
+_NOT_PRINT_EXTS = {'.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp', '.pyf', '.pyfposter', '.pyfalbum'}
+
+
+def _print_target(out, filetype, folder=False):
+    """(path, format) of a print export: the format asked for, else the file name's, else
+    TIFF; a name that says another format is refused (a TIFF was named poster.pdf).
+    *folder*: a whole document, whose formats other than pdf write a folder."""
+    path = _os.path.abspath(out)
+    ext = _os.path.splitext(path)[1].lower()
+    named = _PRINT_EXTS.get(ext)
+    if folder and named != 'pdf' and filetype != 'pdf':
+        return path, filetype or 'tiff'
+    filetype = filetype or named or 'tiff'
+    if ext in _NOT_PRINT_EXTS or (named and named != filetype):
+        raise ValueError(f'{_os.path.basename(path)} is not a name for the format {filetype}: '
+                         'use a name ending in .tif, .eps, .pdf or .svg, and the same format or none')
+    if not ext:
+        path += '.tif' if filetype == 'tiff' else f'.{filetype}'
+    return path, filetype
+
+
 def op_print_current_page(args):
     _app = _make_app()  # noqa: F841 (must stay referenced)
     canvas = _canvas_from(args.poster, page=getattr(args, 'page', None))
     _check_dpi(args.dpi)
-    out_path = _os.path.abspath(args.out)
+    out_path, args.format = _print_target(args.out, args.format)
     canvas.export_print_ready(out_path, filetype=args.format, color_mode=args.color_mode, dpi=args.dpi)
     if not _os.path.isfile(out_path) or _os.path.getsize(out_path) == 0:
         raise RuntimeError(f'print export produced no output at {out_path}')
@@ -772,7 +802,7 @@ def op_print_album(args):
     _app = _make_app()  # noqa: F841 (must stay referenced)
     canvas = _canvas_from(args.poster)
     _check_dpi(args.dpi)
-    out_path = _os.path.abspath(args.out)
+    out_path, args.format = _print_target(args.out, args.format, folder=True)
     result = canvas.export_album_print_ready(out_path, filetype=args.format,
                                              color_mode=args.color_mode, dpi=args.dpi)
     return {'ok': True, 'format': args.format, 'color_mode': args.color_mode, 'dpi': args.dpi, **result,
@@ -787,6 +817,8 @@ def op_export_source_data(args):
     missing = _missing_warning(canvas)
     result = export_poster_source_data(canvas, _os.path.abspath(args.poster), _os.path.abspath(args.out_dir),
                                        dpi=args.dpi)
+    if 'warnings' in result and 'warnings' in missing:
+        result['warnings'] = missing.pop('warnings') + result['warnings']
     return {'ok': True, **result, **missing}
 
 
@@ -832,7 +864,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 # the message alone for the errors a caller makes; the type too for the others
-_PLAIN_ERRORS = (ValueError, IndexError, FileNotFoundError, FileExistsError, KeyError)
+_PLAIN_ERRORS = (ValueError, IndexError, FileNotFoundError, FileExistsError, PermissionError, KeyError)
 
 
 def _main(argv=None) -> int:
@@ -1048,11 +1080,12 @@ def _main(argv=None) -> int:
     ra.add_argument('--dpi', type=int, default=300)
 
     PRINT_FORMATS = ('tiff', 'eps', 'pdf', 'svg')
+    _FORMAT_HELP = "default: the output name's, else tiff"
 
     ppc = sub.add_parser('print-current-page')
     ppc.add_argument('poster')
     ppc.add_argument('out')
-    ppc.add_argument('--format', choices=PRINT_FORMATS, default='tiff')
+    ppc.add_argument('--format', choices=PRINT_FORMATS, default=None, help=_FORMAT_HELP)
     ppc.add_argument('--color-mode', choices=('cmyk', 'rgb'), default='cmyk')
     ppc.add_argument('--dpi', type=int, default=300)
     ppc.add_argument('--page', type=int, default=None, help=_PAGE_HELP)
@@ -1060,7 +1093,7 @@ def _main(argv=None) -> int:
     pal = sub.add_parser('print-album')
     pal.add_argument('poster')
     pal.add_argument('out')
-    pal.add_argument('--format', choices=PRINT_FORMATS, default='tiff')
+    pal.add_argument('--format', choices=PRINT_FORMATS, default=None, help=_FORMAT_HELP)
     pal.add_argument('--color-mode', choices=('cmyk', 'rgb'), default='cmyk')
     pal.add_argument('--dpi', type=int, default=300)
 
@@ -1074,6 +1107,10 @@ def _main(argv=None) -> int:
     ewb.add_argument('out', help='output .html path')
     ewb.add_argument('--dpi', type=int, default=150)
     ewb.add_argument('--quality', type=int, default=85, help='JPEG quality, 0-100')
+
+    for command in (bd, a, fs, r, ra, ppc, pal, esd):      # those that draw figures
+        command.add_argument('--allow-scripts', action='store_true',
+                             help='let the panel scripts of the figures run (only if you trust them)')
 
     args = ap.parse_args(argv)
     ops = {
@@ -1094,7 +1131,12 @@ def _main(argv=None) -> int:
         'build': op_build,
     }
     try:
-        result = ops[args.op](args)
+        if getattr(args, 'allow_scripts', False):
+            from pyfigures.poster.poster_canvas import allowing_scripts
+            with allowing_scripts():
+                result = ops[args.op](args)
+        else:
+            result = ops[args.op](args)
     except Exception as e:
         msg = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)
         if not isinstance(e, _PLAIN_ERRORS):

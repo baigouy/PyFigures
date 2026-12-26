@@ -30,6 +30,7 @@ from pyfigures.poster.poster_shapes import (
     PosterImage, PosterBackground, PosterText, PosterPage, PAGE_KIND_LABELS, PAGE_KINDS,
 )
 from pyfigures.poster.poster_align import compute_snaps
+from pyfigures.poster import poster_trust
 from pyfigures import temp_folders as _temp_folders
 from batoolset.tools.logger import TA_logger
 
@@ -79,7 +80,7 @@ def _pyf_render_path(pyf_path):
     return os.path.join(PYF_RENDER_CACHE_DIR, f'{base}__{digest}.png')
 
 
-_may_render = None         # set by asking_about_scripts only: exports without a window never ask
+_may_render = None         # None (command line, MCP): never asks, see poster_trust.check
 
 
 @contextlib.contextmanager
@@ -102,14 +103,37 @@ def asking_about_scripts(parent):
         _may_render = before
 
 
+@contextlib.contextmanager
+def allowing_scripts():
+    """--allow-scripts / allow_scripts=true: the figures' own scripts run, and may again later."""
+    global _may_render
+    before = _may_render
+
+    def allowed(pyf_path):
+        poster_trust.remember_figure(pyf_path)
+        return True
+    _may_render = allowed
+    try:
+        yield
+    finally:
+        _may_render = before
+
+
+def require_scripts_allowed(pyf_path):
+    """Raise PermissionError when this figure's panel scripts must not run."""
+    if _may_render is None:
+        poster_trust.check(pyf_path, _pyf_render_path(pyf_path))
+    elif not _may_render(pyf_path):
+        raise PermissionError('its panel scripts were not allowed to run')
+
+
 def _render_pyf_subprocess(pyf_path, out_path, dpi, timeout=120, crop=None):
     """The actual offscreen-Qt-subprocess render call (pyfigures.gui.
     render_headless), shared by _render_pyf_to_png (drop/Add-image flatten,
     cached, with a progress dialog) and _render_pyf_for_print (print-ready
     export's on-the-fly high-res re-render, no cache, no dialog). *crop*
     (.qpic only): left, top, right, bottom fractions clipped away."""
-    if _may_render is not None and not _may_render(pyf_path):
-        raise PermissionError('its panel scripts were not allowed to run')
+    require_scripts_allowed(pyf_path)
     cmd = [sys.executable, '-m', 'pyfigures.gui.render_headless', pyf_path, out_path, '--dpi', str(dpi)]
     if crop is not None:
         cmd += ['--crop', ','.join(f'{float(v):.6f}' for v in crop)]
@@ -145,6 +169,9 @@ class PictureFigure:
     def isValid(self):
         return self._ok and self._w > 0 and self._h > 0
 
+    def size(self):
+        return self._w, self._h
+
     def defaultSize(self):
         from qtpy.QtCore import QSize
         return QSize(int(round(self._w)), int(round(self._h)))
@@ -173,9 +200,16 @@ class SvgFigureEmbed:
         self.svg_path = svg_path
         self.marker = '#fe%02x%02x' % (1 + index // 250, 1 + index % 250)
         self.placements = []         # (figure rect, clip rect, opacity), in drawing order
+        self._size = None
 
     def isValid(self):
         return os.path.isfile(self.svg_path)
+
+    def size(self):
+        if self._size is None:
+            with open(self.svg_path, encoding='utf-8') as f:
+                self._size = _svg_inner(f.read(), '')[1][2:]
+        return self._size
 
     def render(self, painter, rect, clip=None):
         # *clip*: the visible (cropped) part, in the same coordinates as *rect*
@@ -247,6 +281,7 @@ def _figure_scripts_allowed(pyf_path, parent=None):
     except UnicodeDecodeError:
         scripts = ['<unreadable figure>']                # cannot tell: ask
     if not scripts:
+        poster_trust.remember_accepted([pyf_path])      # for the command line and MCP too
         return True
     reply = QMessageBox.warning(
         parent, 'Security Warning',
@@ -257,6 +292,7 @@ def _figure_scripts_allowed(pyf_path, parent=None):
     if reply != QMessageBox.Yes:
         return False
     script_trust.accept(scripts)
+    poster_trust.remember(scripts)
     return True
 
 
@@ -763,6 +799,7 @@ class PosterCanvas(QWidget):
         PDF page — the print convention for a photobook spread) — the
         whole-document equivalent of save(path, filetype='pdf'), which only
         ever renders the current page."""
+        self.refuse_own_file(path)
         px_per_mm = dpi / 25.4
         writer = QPdfWriter(str(path))
         writer.setResolution(dpi)
@@ -805,6 +842,8 @@ class PosterCanvas(QWidget):
         screen — this isn't a print export, see export_album_print_ready for
         that); *quality* is the JPEG quality (0-100)."""
         from pyfigures.poster.poster_web_export import build_album_html
+        self.refuse_own_file(out_path)
+        self._note_reshaped(self.pages)
         px_per_mm = dpi / 25.4
         saved_index = self.current_page_index
         pages_data = []
@@ -839,21 +878,46 @@ class PosterCanvas(QWidget):
 
     PRINT_FILETYPES = ('tiff', 'tif', 'eps', 'pdf', 'svg')
 
-    def _pyf_sourced_images(self, pages):
+    def _pyf_sourced_images(self, pages, missing=False):
+        """The images made from a .pyf that is there (*missing*: that is not there any more)."""
         for page in pages:
             for shape in page.shapes_to_draw:
-                if isinstance(shape, PosterImage) and shape.source_pyf and os.path.isfile(shape.source_pyf):
+                if isinstance(shape, PosterImage) and shape.source_pyf \
+                        and os.path.isfile(shape.source_pyf) != missing:
                     yield shape
+
+    def refuse_own_file(self, path):
+        """Raise ValueError when an export would replace a file this document is made of."""
+        new = os.path.normcase(os.path.realpath(str(path)))
+        used = [self.file_path]
+        for page in self.pages:
+            used += [page.background.path] if page.background is not None else []
+            for shape in page.shapes_to_draw:
+                used += [getattr(shape, 'path', None), getattr(shape, 'source_pyf', None)]
+        if any(p and os.path.normcase(os.path.realpath(str(p))) == new for p in used):
+            raise ValueError(f'{os.path.basename(str(path))} is one of the files this document is made of: '
+                             'choose another name for the export')
+
+    def _warn(self, text):
+        if text not in self._export_warnings:
+            self._export_warnings.append(text)
+
+    def _note_reshaped(self, pages):
+        for page in pages:
+            for shape in page.shapes_to_draw:
+                if isinstance(shape, PosterImage) and shape.reshaped() is not None:
+                    self._warn(f'{os.path.basename(shape.source_pyf)} no longer has the shape of its box on '
+                               'the poster: it is drawn smaller, with its own proportions. Remove it and '
+                               'add it again to fit its new shape')
 
     def _note_picture_used(self, pyf_path, why):
         """An export draws this figure from its stored 300-dpi picture instead of a fresh
         render: logged, and told to the person (take_export_warnings)."""
         why = str(why).strip() or type(why).__name__
         logger.warning(f'poster export: {pyf_path} could not be rendered again, its stored picture is used: {why}')
-        name, reason = os.path.basename(pyf_path), why.splitlines()[-1][:200]
+        name, reason = os.path.basename(pyf_path), why.splitlines()[-1][:300]
         text = f'{name} is exported as a {PYF_RENDER_DPI}-dpi picture: it could not be drawn again ({reason})'
-        if text not in self._export_warnings:
-            self._export_warnings.append(text)
+        self._warn(text)
 
     def take_export_warnings(self):
         """What the last export(s) could not do as asked, once."""
@@ -914,6 +978,9 @@ class PosterCanvas(QWidget):
                 if rendered[key] is not None:
                     shape._vector = rendered[key]
                     touched.append(shape)
+            for shape in self._pyf_sourced_images(pages, missing=True):
+                self._note_picture_used(shape.source_pyf, f'the figure file was not found: {shape.source_pyf}')
+            self._note_reshaped(pages)
             yield
         finally:
             for shape in touched:
@@ -941,7 +1008,7 @@ class PosterCanvas(QWidget):
         target_px_per_mm = dpi / 25.4
         saved, tmp_files = [], []
         try:
-            for shape in self._pyf_sourced_images(pages):
+            for shape in [*self._pyf_sourced_images(pages), *self._pyf_sourced_images(pages, missing=True)]:
                 pm = shape.pixmap()
                 if pm.isNull() or not pm.width() or not pm.height():
                     continue
@@ -952,6 +1019,9 @@ class PosterCanvas(QWidget):
                 scale = max(needed_w / visible_w, needed_h / visible_h)
                 if scale <= 1.02:
                     continue  # cached flatten already meets or exceeds the target resolution
+                if not os.path.isfile(shape.source_pyf):
+                    self._note_picture_used(shape.source_pyf, f'the figure file was not found: {shape.source_pyf}')
+                    continue
                 new_dpi = min(round(PYF_RENDER_DPI * scale), MAX_PYF_REEXPORT_DPI)
                 fd, tmp_png = tempfile.mkstemp(suffix='.png')
                 os.close(fd)
@@ -992,6 +1062,7 @@ class PosterCanvas(QWidget):
         filetype = filetype.lower().lstrip('.')
         if filetype not in self.PRINT_FILETYPES:
             raise ValueError(f'unsupported print filetype {filetype!r}; use one of {self.PRINT_FILETYPES}')
+        self.refuse_own_file(out_path)
         if filetype in ('pdf', 'svg'):
             self.save(out_path, filetype=filetype, dpi=dpi)
             return
@@ -1041,6 +1112,11 @@ class PosterCanvas(QWidget):
         if filetype not in self.PRINT_FILETYPES:
             raise ValueError(f'unsupported print filetype {filetype!r}; use one of {self.PRINT_FILETYPES}')
 
+        ext = 'tif' if filetype in ('tiff', 'tif') else filetype
+        names = [f'page_{i + 1:02d}_{page.kind}.{ext}' for i, page in enumerate(self.pages)]
+        if filetype != 'pdf':
+            for name in names:                  # before the first page is written
+                self.refuse_own_file(os.path.join(str(out_path), name))
         resolution = contextlib.nullcontext() if filetype in ('pdf', 'svg') \
             else self._high_res_pyf_images(self.pages, dpi)
         with resolution, self._vector_pyf_images(self.pages if filetype in ('pdf', 'svg') else [],
@@ -1051,13 +1127,12 @@ class PosterCanvas(QWidget):
 
             out_dir = str(out_path)
             os.makedirs(out_dir, exist_ok=True)
-            ext = 'tif' if filetype in ('tiff', 'tif') else filetype
             saved_index = self.current_page_index
             manifest = []
             try:
                 for i, page in enumerate(self.pages):
                     self.current_page_index = i
-                    fname = f'page_{i + 1:02d}_{page.kind}.{ext}'
+                    fname = names[i]
                     fpath = os.path.join(out_dir, fname)
                     if filetype == 'svg':
                         self.save(fpath, filetype='svg', dpi=dpi)
@@ -2228,6 +2303,7 @@ class PosterCanvas(QWidget):
         if filetype not in self.EXPORT_FILETYPES:
             raise ValueError(f'unsupported export format {filetype!r}; use one of '
                              f'{", ".join(self.EXPORT_FILETYPES)}')
+        self.refuse_own_file(path)
 
         if dpi is None:
             dpi = self.get_dpi()
@@ -2294,6 +2370,7 @@ class PosterCanvas(QWidget):
             from pyfigures.gui.pdf_fonts import name_fonts
             name_fonts(str(path))
         else:
+            self._note_reshaped([self.current_page])
             image = QImage(page_w_px, page_h_px, QImage.Format_ARGB32)
             image.fill(Qt.white)
             painter = QPainter(image)

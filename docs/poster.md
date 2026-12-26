@@ -576,12 +576,25 @@ appends at the end (just before the back cover in album mode).
 it's flattened exactly like a GUI drop and remembered for the source-data
 bundle. `list_poster_images` marks images whose file can no longer be found
 (`"missing": true`), and render/export results list them under
-`missing_files` (they render as grey boxes).
+`missing_files` (they render as grey boxes). `warnings` lists the figures drawn
+from their stored picture (the `.pyf` is gone or could not be drawn), and those
+whose shape changed since they were placed: these are drawn with their own
+proportions inside their box, never stretched.
+
+**Figures with their own scripts.** Drawing a `.pyf` runs its panel scripts.
+From the tools and the command line, where nobody can be asked, scripts that
+PyFigures did not write do not run unless they were allowed on this computer
+before (in the poster window, or by placing the figure on a poster here): an
+export keeps the stored picture and says so, and adding such a figure is
+refused. To allow them, after checking where the figure comes from:
+`allow_scripts=true`, or `--allow-scripts` on the command line. They then stay
+allowed for posters.
 
 **Print-ready export** (see above): `export_poster_print_ready(poster_path,
 out_path, format, color_mode, dpi, page)` for one page, or
 `export_poster_album_print_ready(poster_path, out_path, format, color_mode,
-dpi)` for the whole document. `format` is `tiff`/`eps` (raster, `color_mode`
+dpi)` for the whole document. `format` (default: the one the file name says,
+else `tiff`) is `tiff`/`eps` (raster, `color_mode`
 `cmyk`/`rgb` applies) or `pdf`/`svg` (vector, always RGB). For the whole
 document, `pdf` writes one file; `tiff`/`eps`/`svg` write a folder (one file
 per page + `manifest.json`) since none of those have a standard multi-page
@@ -595,6 +608,8 @@ nested alongside it (`images/<name>_pyf_bundle/`, built via the existing
 export_source_data) — a bundle inside a bundle, so a figure pasted into a
 poster stays traceable to its own panels/scripts/CSVs. Returns JSON
 including `nested_pyf_bundles`, the count of figures consolidated this way.
+When `out_dir` already holds another poster of that name or another bundle,
+the bundle goes in a `<name>_source_data` folder inside it.
 
 **Web export** (see above): `export_poster_web(poster_path, out_path, dpi,
 quality)` writes one self-contained `.html` photo-book file — every page
