@@ -90,7 +90,7 @@ def test_draft_scale_bars_on_micrographs(tmp_path):
     d = str(tmp_path)
     folder = _img_folder(d, ["a.tif", "b.tif"], with_csv=True)
     out = os.path.join(d, "fig.pyf")
-    res = json.loads(draft_figure(folder, out, px_to_unit=0.1, scale_bar_units=10))
+    res = json.loads(draft_figure(folder, out, px_to_unit=0.1, scale_bar_units=5))
     assert res["scale_bars"] == 2   # micrographs only, not the data plot
     root = ET.parse(out).getroot()
     bars = [sb for sb in root.iter("ScaleBar")]

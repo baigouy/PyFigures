@@ -286,23 +286,10 @@ def _output_clash(fn, args, kwargs) -> str | None:
                     p = v if os.path.isabs(v) else os.path.join(os.path.dirname(d), v)
                     protected.setdefault(key(p), f"a source image of the document ({os.path.basename(v)})")
             continue
-        try:
-            from .core import _load, _decode
-            _, root = _load(d, resolve=False)
-        except Exception:
-            continue
-        for el in root.iter("filename"):
-            name = _decode(el.text) if el.text else None
-            names = name if isinstance(name, list) else [name]
-            if isinstance(name, str) and name.startswith("["):
-                import ast
-                try:
-                    names = ast.literal_eval(name)
-                except (ValueError, SyntaxError):
-                    names = [name]
-            for n in names:
-                if isinstance(n, str) and n not in ("None", "@template@", ""):
-                    protected.setdefault(key(n), f"a source image of the figure ({os.path.basename(n)})")
+        # its panels, the channels of its merges, the tables of its plots, its scripts
+        from .outputs import in_use
+        for k, what in in_use(d).items():
+            protected.setdefault(k, what)
     for o in outs:
         what = protected.get(key(o))
         if not what and os.path.exists(o):
@@ -318,6 +305,42 @@ def _output_clash(fn, args, kwargs) -> str | None:
         if what:
             return f"ERROR: {o} is {what}: exporting there would overwrite it. Choose another out_path."
     return None
+
+
+def _files_written(fn, args, kwargs) -> tuple[list[str], list[str]]:
+    """(files the call writes at a place it was given, documents it reads)."""
+    import inspect
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+    except TypeError:
+        return [], []
+    docs = [bound[k] for k in _DOCUMENT_ARGS if isinstance(bound.get(k), str) and bound[k]]
+    outs = [bound[k] for k in _OUTPUT_ARGS + ("out_pyf",) if isinstance(bound.get(k), str) and bound[k]]
+    if fn.__name__ == "export_caption" and not outs and docs:
+        outs = [os.path.splitext(docs[0])[0] + "_caption." + str(bound.get("fmt") or "txt").lower().lstrip(".")]
+    if fn.__name__ == "export_latex" and outs:
+        graphics = os.path.splitext(outs[0])[0] + "." + str(bound.get("image_format") or "pdf").lower().lstrip(".")
+        outs = [graphics, graphics + "_tex"]
+    same = {os.path.normcase(os.path.abspath(d)) for d in docs}       # a figure consolidated in place
+    return [o for o in outs if os.path.normcase(os.path.abspath(o)) not in same], docs
+
+
+def _with_kept_files(res, kept):
+    """The reply *res*, saying which files that were not PyFigures' own were kept."""
+    text = ("PyFigures had not written the file that was there: it is kept as " + ", ".join(kept)
+            if len(kept) == 1 else
+            "PyFigures had not written the files that were there: they are kept as " + ", ".join(kept))
+    if isinstance(res, str) and res.lstrip().startswith("{"):
+        try:
+            data = json.loads(res)
+            data["kept"] = text
+            return json.dumps(data, ensure_ascii=False, indent=2)
+        except ValueError:
+            pass
+    if isinstance(res, str):
+        return f"{res}\n{text}."
+    _warn(text)
+    return res
 
 
 _PATH_SUFFIXES = ("_path", "_pyf", "_html", "_dir", "filename", "folder")
@@ -443,7 +466,15 @@ def _tool_with_warnings(*t_args, **t_kwargs):
             if clash:
                 return clash
             from .core import ColorError, UnsavableTextError
+            from .outputs import Guard
+            written, docs = _files_written(fn, args, kwargs)
+            try:
+                guard = Guard(written, docs) if written else None
+            except OSError as e:
+                return (f"ERROR: {written[0]} exists and was not written by PyFigures, and a copy of it could "
+                        f"not be kept ({e.strerror or e}). Choose another name. Nothing was changed.")
             _CALL_DEPTH.n = getattr(_CALL_DEPTH, "n", 0) + 1
+            kept = []
             try:
                 res = fn(*args, **kwargs)
             except (ColorError, UnsavableTextError) as e:
@@ -457,6 +488,10 @@ def _tool_with_warnings(*t_args, **t_kwargs):
                 res = f"ERROR: file not found: {missing}{hint}."
             finally:
                 _CALL_DEPTH.n -= 1
+                if guard is not None:
+                    kept = guard.close()
+            if kept:
+                res = _with_kept_files(res, kept)
             if isinstance(res, str) and res.startswith("ERROR: image_index") \
                     and "out of range (0 images)" in res:
                 res += _sub_group_hint(fn, args, kwargs)

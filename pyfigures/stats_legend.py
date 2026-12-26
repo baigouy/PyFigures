@@ -44,6 +44,10 @@ def _test_name(test: str) -> str:
     return t if t.startswith(proper) else t[:1].lower() + t[1:]
 
 
+def _tested(rec: dict) -> bool:
+    return str(rec.get("test") or "none") != "none"
+
+
 def _omnibus(rec: dict) -> str:
     o = rec.get("omnibus") or {}
     if o.get("p") is None:
@@ -210,10 +214,10 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
             return f"{lead}one plot per {spec['facet']}; " + ". ".join(texts) + ".", False
         return lead + _series_sentence(rec, kind) + ".", False
     if rec.get("facets"):
-        tests = sorted({_test_name(r.get("test")) for r in rec["facets"].values() if r.get("test")})
+        tests = sorted({_test_name(r.get("test")) for r in rec["facets"].values() if _tested(r)})
         return (f"{lead}one plot per {spec['facet']}" + (f" and {spec['facet_row']}" if spec.get("facet_row") else "")
                 + (f", each tested separately ({'; '.join(tests)})" if tests else "")
-                + _effect_sizes(rec, spec) + ".", True)
+                + _effect_sizes(rec, spec) + ".", bool(tests))
     if kind in ("bar", "box", "violin"):
         bits = []
         if kind == "bar" and bars:
@@ -227,12 +231,17 @@ def panel_sentence(letter: str, spec: dict) -> tuple[str, bool]:
                   f"{sum((rec.get('n_values') or {}).values())} values in all)")
         if n:
             bits.append(n)
+        if not _tested(rec):
+            bits.append("not tested (a test needs two groups of 2 values or more)")
+            return lead + "; ".join(bits) + ".", False
         test = _test_name(rec.get("test")) + _omnibus(rec)
-        if len(rec.get("comparisons") or []) == 1:
-            test += f", {_p(rec['comparisons'][0]['p'])}"
+        pairs = rec.get("comparisons") or []
+        if len(pairs) == 1:
+            test += f", {_p(pairs[0]['p'])}"
         bits.append(test)
-        if spec.get("control") and " vs " not in str(rec.get("test")):
-            bits.append(f"each group compared with {spec['control']}")
+        # most tests against a control name it: "Dunnett's test (vs WT)"
+        if spec.get("control") and len(pairs) > 1 and "vs " not in str(rec.get("test")):
+            bits.append(f"each group compared with {pairs[0]['a']}")
         return lead + "; ".join(b for b in bits if b) + _effect_sizes(rec, spec) + ".", True
     if kind == "paired":
         test = _test_name(rec.get("test")) + _omnibus(rec)

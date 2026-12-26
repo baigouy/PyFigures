@@ -247,5 +247,6 @@ def format_stamp(value: float, unit: str | None, fmt: str | None = None) -> str:
     if abs(value - round(value)) < 1e-9:
         txt = str(int(round(value)))
     else:
-        txt = f"{value:.3g}"
+        # as many decimals as needed, 3 at most (3 significant digits read 512.5 as 512)
+        txt = f"{value:.3g}" if abs(value) < 1 else f"{value:.3f}".rstrip("0").rstrip(".")
     return f"{txt} {unit}".strip() if unit else txt

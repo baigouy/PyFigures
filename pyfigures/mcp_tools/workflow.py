@@ -685,10 +685,11 @@ def _caption_stub(pyf_path: str) -> str:
 
 
 def _finalize_draft(pyf_path, letter_panels, placement, px_to_unit, sb_units,
-                    sb_unit, sb_color=0xFFFFFF):
+                    sb_unit, sb_color=0xFFFFFF, no_bar: dict | None = None):
     """One XML pass over a drafted figure: add a scale bar to each raster
     micrograph (if pixel size given) and a sequential A/B/C corner letter to each
-    panel that lacks one. Returns (n_lettered, n_scale_bars)."""
+    panel that lacks one. Returns (n_lettered, n_scale_bars). *no_bar* is filled with
+    {why: [file names]} of the images the bar does not fit (longer than the image)."""
     import string
     tree, root = _load(pyf_path)
     from .annotations import letter_layout_of
@@ -712,10 +713,18 @@ def _finalize_draft(pyf_path, letter_panels, placement, px_to_unit, sb_units,
             annots = ET.SubElement(img, "annotations")
         if px_to_unit and sb_units and is_raster:
             factor = _length_unit_factor(sb_unit) or 1.0        # both are stored in µm
-            _apply_scalebar_to_img(img, float(sb_units) * factor,
-                                   f"{sb_units:g} {sb_unit}".strip(),
-                                   "bottom right", sb_color, float(px_to_unit) * factor)
-            bars += 1
+            misfit = _scale_bar_length_error(img, float(sb_units), float(px_to_unit), sb_unit, factor)
+            if misfit:
+                # the same refusal as set_scale_bar: it was drawn cut to the panel, a wrong length
+                if no_bar is not None:
+                    no_bar.setdefault(misfit, []).append(os.path.basename(str(fn)))
+                if float(px_to_unit) > 0:
+                    _set_child_text(img, "px_to_unit_conversion_factor", str(float(px_to_unit) * factor))
+            else:
+                _apply_scalebar_to_img(img, float(sb_units) * factor,
+                                       f"{sb_units:g} {sb_unit}".strip(),
+                                       "bottom right", sb_color, float(px_to_unit) * factor)
+                bars += 1
         # a montage is ONE figure panel: letter its first frame only (each
         # panel of a channel split has its own letter)
         from .stacks import shares_first_letter
@@ -932,8 +941,11 @@ def draft_figure(
     if n_plots:
         steps.append(f"added {n_plots} data-plot panel(s) ({', '.join(sorted(set(kinds_used)))})")
 
+    no_bar: dict = {}
     lettered, bars = _finalize_draft(out_pyf, letter_panels, "top left",
-                                     px_to_unit, scale_bar_units, scale_bar_unit)
+                                     px_to_unit, scale_bar_units, scale_bar_unit, no_bar=no_bar)
+    for why, names in no_bar.items():
+        warnings.append(f"no scale bar on {', '.join(names[:5])}{' ...' if len(names) > 5 else ''}: {why}")
     if bars:
         steps.append(f"added scale bars to {bars} micrograph(s)")
     if lettered:

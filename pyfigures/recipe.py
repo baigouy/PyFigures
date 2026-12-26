@@ -1483,13 +1483,16 @@ def _check(result, step):
     return []
 
 
-_HTML_TAG = re.compile(r"<\s*/?\s*[A-Za-z][^>]*>")
+def _has_markup(label: str) -> bool:
+    """Whether *label* holds real tags ("a<b and c>d" does not)."""
+    from pyfigures.mcp_tools.core import _MARKUP
+    return bool(_MARKUP.search(label))
 
 
 def _label_html(label: str) -> str:
     """Plain labels become white rich text (black vanishes on micrographs);
     real HTML is kept as written; a plain '<' / '&' is escaped, not parsed."""
-    if _HTML_TAG.search(label):
+    if _has_markup(label):
         return label
     return f"<font color=#ffffff>{html.escape(label, quote=False)}</font>"
 
@@ -1497,7 +1500,7 @@ def _label_html(label: str) -> str:
 def _page_label_html(label: str, plan: dict) -> str:
     """Side labels and label rows sit on the page, not on an image: dark text
     (white vanished on a white page), white on a dark page or label box."""
-    if _HTML_TAG.search(label):
+    if _has_markup(label):
         return label
     behind = plan.get("label_background")
     if behind is None:
@@ -1904,11 +1907,14 @@ def _fill_template(M, out, template, files):
 def _crop_to_aspect(img, target, name):
     """Centre-crop an Image2D element (on top of its own crop) to the aspect
     ratio *target* (width / height). Returns a warning, or ''."""
-    from pyfigures.mcp_tools.core import _child_text, _decode, _raw_size_from_file, _set_child_text
+    from pyfigures.mcp_tools.core import (_child_text, _decode, _raw_size_from_file, _rotated_size,
+                                          _set_child_text)
     fn = _decode(_child_text(img, "filename"))
     size = _raw_size_from_file(fn) if isinstance(fn, str) else None
     if not size:
         return f"grid: panel {name!r} kept its own size (no image size to crop)"
+    # a crop is counted on the image as turned
+    size = [int(round(v)) for v in _rotated_size(size[0], size[1], float(_child_text(img, "theta") or 0))]
     crop = {k: int(float(_child_text(img, f"crop_{k}") or 0))
             for k in ("left", "right", "top", "bottom")}
     w = size[0] - crop["left"] - crop["right"]
@@ -1945,7 +1951,7 @@ def _arrange_layout(out, plan):
     are cropped to one aspect ratio). Panels move with everything on them."""
     from collections import Counter
     from pyfigures.mcp_tools.core import (_child_text, _decode, _load, _new_group_elem,
-                                          _next_group_id, _raw_size_from_file, _save)
+                                          _next_group_id, _save, _visible_size)
     tree, root = _load(out)
     tops = root.findall("Group")
     ids = plan["layout_ids"]
@@ -1971,12 +1977,8 @@ def _arrange_layout(out, plan):
         if el.tag != "Image2D":
             return None
         fn = _decode(_child_text(el, "filename"))
-        size = _raw_size_from_file(fn) if isinstance(fn, str) else None
-        if not size:
-            return None
-        w = size[0] - sum(int(float(_child_text(el, f"crop_{k}") or 0)) for k in ("left", "right"))
-        h = size[1] - sum(int(float(_child_text(el, f"crop_{k}") or 0)) for k in ("top", "bottom"))
-        return w / h if w > 0 and h > 0 else None
+        size = _visible_size(el) if isinstance(fn, str) else None       # turned, cropped
+        return size[0] / size[1] if size else None
 
     def build(node):
         t = node["type"]
@@ -2432,7 +2434,7 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
     if plan["procedure"]:
         # the steps of a chat, saved as a procedure (Tools > Replay a chat…), on this figure
         from pyfigures.assistant.chat_replay import run_procedure_on_file
-        ran = run_procedure_on_file(plan["procedure"], out)
+        ran = run_procedure_on_file(plan["procedure"], out, trust_scripts=True)     # agreed to above
         for number, error in ran["failed"]:
             # the run saved nothing (it stops at a failed step) and the build is rolled back
             raise RecipeError(f"procedure step {number} failed: {error} (the figure was not changed)")
@@ -2468,6 +2470,8 @@ def _build_plan(plan: dict, recipe_path: str) -> dict:
         bundle = r["files_folder"]
         for miss in r.get("not_downloaded") or []:
             warnings.append(f"remote image kept as a link (download failed): {miss['url']} ({miss['error']})")
+        for miss in r.get("not_copied") or []:
+            warnings.append(f"not in the bundle, kept at its place: {miss['file']} ({miss['reason']})")
 
     n_rows = len(plan["rows"])
     zooms = _zoom_list(plan)

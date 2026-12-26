@@ -573,7 +573,10 @@ def _fit_bar_colour(img: ET.Element, keep_text_colour: bool = False) -> str | No
     _set_child_text(bar, "bar_color", str(value))
     legend = bar.find("legend")
     if not keep_text_colour and legend is not None and legend.text and legend.text.strip() != "None":
-        legend.text = re.sub(r'color="#[0-9a-fA-F]{6}"', f'color="#{value:06x}"', legend.text)
+        # <font color="#…">, or Qt's "color:#…" once saved by the GUI; a text that names no
+        # colour is drawn black
+        text, n = re.subn(r"""(?<![-\w])(colou?r\s*[:=]\s*["']?)#[0-9a-fA-F]{6}""", rf"\g<1>#{value:06x}", legend.text)
+        legend.text = text if n else _scale_bar_legend_html(_html_to_plain(text), value)
     return name
 
 
@@ -1086,6 +1089,22 @@ def add_inset(
     )
 
 
+def _not_an_image(filename: str) -> str | None:
+    """Why the existing file *filename* cannot be drawn (a text file...), or None."""
+    from .core import _raw_size_from_file
+    if _raw_size_from_file(filename) or filename.lower().endswith((".svg", ".pdf")):
+        return None
+    from batoolset.img import Img, is_video_file
+    if is_video_file(filename):
+        return None
+    try:
+        if len(Img(filename).shape) >= 2:
+            return None
+    except Exception:
+        pass
+    return f"{filename} cannot be read as an image"
+
+
 @mcp.tool()
 def add_zoom_callout(
     pyf_path: str,
@@ -1155,9 +1174,10 @@ def add_zoom_callout(
         # a missing file was taken: the callout's inset stayed empty
         from .core import _unreadable_image
         bad = _unreadable_image(inset_filename) or (
-            None if os.path.isfile(inset_filename) else f"no such file: {inset_filename}")
+            None if os.path.isfile(inset_filename) else f"no such file: {inset_filename}") \
+            or _not_an_image(inset_filename)
         if bad:
-            return f"ERROR: inset_filename: {bad}."
+            return f"ERROR: inset_filename: {bad}. Nothing was changed."
     if source_x < 0 or source_y < 0 or source_x + source_w > parent_width + 0.5 \
             or source_y + source_h > parent_height + 0.5:
         # a box beyond the image magnified a smear of edge pixels (a model gave
@@ -1231,13 +1251,16 @@ def add_zoom_callout(
         _set_child_text(inset, "follows_roi", _encode_str(xml_link_id(box_el)))
     annots.append(inset)
 
+    from pyfigures import history
+    before = history.capture(pyf_path)
     _save(tree, pyf_path)
     if connectors:
         joined = connect_roi_to_inset(pyf_path, group_path, image_index, roi_index=list(annots).index(box_el),
                                       inset_index=[a for a in annots if a.tag == "Image2D"].index(inset),
                                       connectors=connectors, line_color=lc, stroke=stroke)
         if str(joined).startswith("ERROR"):
-            return f"ERROR: the callout was added but its leader lines could not be: {joined[7:]}"
+            history.restore(before)          # not half a callout (a box and an empty inset)
+            return f"ERROR: the zoom callout could not be added: {joined[7:]} Nothing was changed."
     loc = "canvas" if not group_path else f"group {group_path}"
     return (
         f"Zoom callout added to image {image_index} in {loc}: source "
@@ -1778,6 +1801,10 @@ def set_inset_property(
             "do not set it directly on an inset."
         )
 
+    from .core import _property_to_store
+    value, err = _property_to_store(property_name, value)
+    if err:
+        return f"ERROR: {err} Nothing was changed."
     # placement is a Position object — serialised by PyFigures as a plain string
     # (no ""..."" wrapping).  filename always needs the double-quote wrapping.
     # Everything else goes through the smart encoder.

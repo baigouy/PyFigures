@@ -58,10 +58,10 @@ def _isolate_chat_sidecar():
     real_path, real_dir = platformdirs.user_data_path, platformdirs.user_data_dir
 
     def user_data_path(appname=None, *a, **k):
-        return Path(folder) / appname if appname == "qtpy-ai-sidecar" else real_path(appname, *a, **k)
+        return Path(folder) / appname if appname in ("qtpy-ai-sidecar", "PyFigures") else real_path(appname, *a, **k)
 
     def user_data_dir(appname=None, *a, **k):
-        return os.path.join(folder, appname) if appname == "qtpy-ai-sidecar" else real_dir(appname, *a, **k)
+        return os.path.join(folder, appname) if appname in ("qtpy-ai-sidecar", "PyFigures") else real_dir(appname, *a, **k)
     platformdirs.user_data_path, platformdirs.user_data_dir = user_data_path, user_data_dir
     return folder
 

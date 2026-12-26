@@ -27,6 +27,7 @@ from .core import (
     _decode,
     _encode_str,
     _figure_height_mm,
+    _file_pixel_size,
     _find_scale_bar,
     _journal_max_height,
     _journal_text_rules,
@@ -336,6 +337,8 @@ def _scale_consistency_panels(pyf_path: str) -> list[dict]:
             px_to_unit = float(getattr(img, "px_to_unit_conversion_factor", 0) or 0)
         except (TypeError, ValueError):
             px_to_unit = 0.0
+        if not px_to_unit > 0:                      # not set in the figure: the one the file records
+            px_to_unit = _file_pixel_size(img.filename) or 0.0
         scale = None
         if px_to_unit > 0 and shown_w and disp:
             scale = px_to_unit * shown_w / disp     # µm per on-figure pixel
@@ -368,14 +371,14 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
     compared by eye because a given physical length occupies a different number
     of on-figure pixels in each.
 
-    For every raster panel with a pixel size set
-    (``px_to_unit_conversion_factor``) this computes the displayed scale =
+    For every raster panel with a pixel size (``px_to_unit_conversion_factor``, else
+    the one its file records) this computes the displayed scale =
     ``px_to_unit x source_pixels_shown / on-figure_width`` (crop removed; physical units
     per on-figure pixel), takes the median as the reference, and flags any panel deviating by
     more than *tolerance* (fractional, default 0.05 = 5 %). For each flagged panel
     it reports the on-figure width it *would* need to match the reference.
 
-    Also lists panels with **no pixel size set** (can't be checked — set one with
+    Also lists panels with **no pixel size** (can't be checked — set one with
     set_scale_bar's px_to_unit or configure_image). Assumes all panels use the
     same physical unit (e.g. µm). This reports; it does not modify the figure.
 
@@ -390,7 +393,8 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
     except Exception as e:
         return f"ERROR: could not analyse scale consistency — {e}"
     if not panels:
-        return "No raster panels found to check."
+        return json.dumps({"panels_total": 0, "inconsistent_count": 0,
+                           "summary": "No raster panels found to check."}, indent=2)
 
     scaled = [p for p in panels if p["displayed_scale"]]
     missing = [p for p in panels if not p["displayed_scale"]]
@@ -406,6 +410,8 @@ def check_scale_consistency(pyf_path: str, tolerance: float = 0.05) -> str:
         result["note"] = ("No panel has a pixel size set, so scale consistency "
                           "cannot be checked. Set px_to_unit via set_scale_bar or "
                           "configure_image.")
+        result["inconsistent_count"] = 0
+        result["summary"] = result["note"]
         result["missing_scale"] = [p["label"] for p in missing]
         return json.dumps(result, ensure_ascii=False, indent=2)
 

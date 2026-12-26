@@ -57,20 +57,35 @@ def _encode_str(value: str) -> str:
     return f'""{ value }""'
 
 
+# What counts as markup in a label: the tags Qt draws, written as tags. "p<0.05",
+# "a<b and c>d" or "<10 µm" are text (they were parsed as tags and cut).
+_MARKUP = re.compile(
+    r"<!--.*?-->|<!DOCTYPE[^>]*>|<\?xml[^>]*>|<(style|script|head|title)\b[^>]*>.*?</\1\s*>"
+    r"|</?(?:a|address|b|big|blockquote|body|br|center|cite|code|dd|del|dfn|div|dl|dt|em|font|h[1-6]|hr|html"
+    r"|i|img|ins|kbd|li|nobr|ol|p|pre|qt|s|samp|small|span|strike|strong|sub|sup|table|tbody|td|tfoot|th"
+    r"|thead|tr|tt|u|ul|var)"
+    r"(?:\s+(?:align|bgcolor|border|cellpadding|cellspacing|class|color|colspan|dir|face|height|href|id|lang"
+    r"|name|rowspan|size|src|start|style|type|valign|width|xmlns)\s*=[^<>]*)?\s*/?>", re.I | re.S)
+
+
 def _strip_tags(s: str) -> str:
-    """Best-effort plain text from a possibly-HTML string (for length/logging)."""
-    import re as _re
-    # Qt rich text carries a <head><style>…</style></head> block: drop its CSS
-    s = _re.sub(r"<(style|head|script)[^>]*>.*?</\1>", "", s or "", flags=_re.DOTALL | _re.IGNORECASE)
-    return _re.sub(r"<[^>]+>", "", s)
+    """The text a label shows: tags (and the CSS of a Qt document) left out, "&lt;" read as "<"."""
+    import html
+    return html.unescape(_MARKUP.sub("", s or ""))
 
 
 def _escape_if_plain(s: str) -> str:
-    """Escape XML/HTML specials in *s* only if it looks like plain text (no tag).
-    Lets callers pass either plain labels ("p<0.001") or ready HTML ("<b>*</b>")."""
-    if s and "<" in s and ">" in s and _strip_tags(s) != s:
-        return s  # already contains markup — leave verbatim
-    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """*s* as rich text that draws what is written: its tags ("<b>*</b>") and entities
+    ("&lt;") are kept, any other "<", ">" or "&" ("p<0.001", "R&D") is text. Applying it
+    twice changes nothing."""
+    def text(part):
+        return re.sub(r"&(?!#?\w+;)", "&amp;", part).replace("<", "&lt;").replace(">", "&gt;")
+
+    out, at = [], 0
+    for tag in _MARKUP.finditer(s or ""):
+        out += [text(s[at:tag.start()]), tag.group(0)]
+        at = tag.end()
+    return "".join(out) + text((s or "")[at:])
 
 
 def _encode_value(value: str) -> str:
@@ -253,6 +268,63 @@ def _normalization_error(text) -> str | None:
     if hot not in (None, False, True) and not (isinstance(hot, (int, float)) and 0 <= hot < 1):
         return f"ignore_hot_spots must be a fraction between 0 and 1 (got {hot!r})"
     return None
+
+
+def _property_to_store(tag: str, value):
+    """(value to store, None) for a property of an image or inset, or (None, why it is
+    refused): a LUT that does not exist or a word where a number belongs was stored, and
+    the tool reported success."""
+    import ast
+    if value is None or str(value).strip() in ("None", "null", ""):
+        return value, None
+    if tag == "projection":
+        name = str(value).strip().lower()
+        name = {"mean": "avg", "average": "avg", "maximum": "max", "minimum": "min"}.get(name, name)
+        if name == "none":
+            return None, None
+        if name not in ("max", "min", "avg"):
+            return None, f"projection must be 'max', 'min', 'avg' or 'none' (got {value!r})."
+        return name, None
+    if tag == "LUTs":
+        from .content import _LUT_CLEAR, _canonical_lut_names
+        names = value
+        if isinstance(value, str):
+            try:
+                names = ast.literal_eval(value) if value.strip().startswith(("[", "(")) else [value]
+            except (ValueError, SyntaxError):
+                return None, f"LUTs is one LUT name per channel, e.g. ['GREEN', 'RED', None] (got {value!r})."
+        if not isinstance(names, (list, tuple)):
+            return None, f"LUTs is one LUT name per channel, e.g. ['GREEN', 'RED', None] (got {value!r})."
+        names, unknown = _canonical_lut_names(
+            [None if isinstance(n, str) and n.strip().lower() in _LUT_CLEAR else n for n in names])
+        if unknown:
+            return None, "; ".join(unknown) + " (list_luts lists every LUT name)."
+        return (names if any(names) else None), None
+    if tag == "dimensions":
+        try:
+            dims = ast.literal_eval(value) if isinstance(value, str) else value
+            if isinstance(dims["order"], str) and len(dims["values"]) >= 0:
+                return value, None
+        except (ValueError, SyntaxError, TypeError, KeyError):
+            pass
+        return None, ("dimensions is {'order': 'thw', 'values': [frame, ...]}: one value per axis before h "
+                      f"(got {value!r}).")
+    if tag in ("isText", "flip_h", "flip_v", "follow_parent_display", "publication_style",
+               "publication_font_on_page"):
+        if str(value).strip().lower() not in ("true", "false"):
+            return None, f"{tag} must be True or False (got {value!r})."
+        return str(value).strip().capitalize(), None
+    whole = tag in ("serie_to_open", "projection_z_start", "projection_z_end")
+    if whole or tag in ("stroke", "px_to_unit_conversion_factor", "publication_font_size", "publication_line_width",
+                        "publication_svg_stroke_width"):
+        try:
+            v = float("nan") if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError):
+            v = float("nan")
+        if not math.isfinite(v) or v < 0 or (whole and v != int(v)):
+            return None, f"{tag} must be a {'whole number' if whole else 'number'}, 0 or more (got {value!r})."
+        return (int(v) if whole else value), None
+    return value, None
 
 
 def _check_property_value(tag: str, raw: str) -> str | None:
@@ -968,14 +1040,7 @@ def _all_groups(root: ET.Element) -> list[ET.Element]:
 
 def _html_to_plain(html: str) -> str:
     """Strip Qt HTML to plain text, removing style/head/script blocks first."""
-    # Remove block-level noise that carries non-label text (CSS etc.)
-    text = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<head[^>]*>.*?</head>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    # Strip remaining tags
-    text = re.sub(r"<[^>]+>", "", text)
-    # Normalise whitespace
-    return " ".join(text.split()).strip()
+    return " ".join(_strip_tags(html).split())       # whitespace normalised
 
 
 _TEMPLATE_SENTINEL = "@template@"
@@ -1091,7 +1156,7 @@ def _scale_bar_legend_html(text: str, text_color: str | int = "white") -> str:
     else:
         s = str(text_color).strip()
         hex_col = _color_to_hex(_color_to_int(s)) if not s.startswith("#") else s
-    return f'<font color="{hex_col}">{text}</font>'
+    return f'<font color="{hex_col}">{_escape_if_plain(str(text))}</font>'
 
 
 def _find_scale_bar(img: ET.Element) -> ET.Element | None:
@@ -2223,7 +2288,7 @@ def _label_color_for(img: ET.Element, text: str, placement: str = "top left") ->
     read; the default (black) on a plot / scripted panel; None for HTML text
     that sets its own colour. HTML without a colour ("<b>A</b>") follows the
     same rule: it came out black, invisible on fluorescence."""
-    if re.search(r"<\s*/?\s*[A-Za-z][^>]*>", text or "") and re.search(r"colou?r\s*[:=]", text, re.I):
+    if _MARKUP.search(text or "") and re.search(r"colou?r\s*[:=]", text, re.I):
         return None
     bright = _corner_brightness(img, placement or "top left")
     script = _child_text(img, "custom_loading_script")
@@ -2236,9 +2301,7 @@ def _label_color_for(img: ET.Element, text: str, placement: str = "top left") ->
 
 def _label_plain_text(text) -> str:
     """The visible text of a (possibly HTML) label."""
-    import html
-    t = re.sub(r"<style\b[^>]*>.*?</style>", "", str(text or ""), flags=re.S | re.I)
-    return html.unescape(re.sub(r"<[^>]+>", "", t)).strip().strip('"').strip()
+    return _strip_tags(str(text or "")).strip().strip('"').strip()
 
 
 def _same_labels(annots: ET.Element, text: str, placement: str) -> list:
@@ -2269,6 +2332,7 @@ def _new_tatext2d(text: str, placement: str = "top left",
     glyph colour."""
     if is_letter is None:
         is_letter = _looks_like_panel_letter(text)
+    text = _escape_if_plain(str(text))
     if color is not None:
         text = f'<font color=#{int(color) & 0xFFFFFF:06x}>{text}</font>'
     ta = ET.Element("TAText2D")
@@ -2916,7 +2980,7 @@ def _new_free_text(html: str, x: float, y: float) -> ET.Element:
     for tag, val in [
         ("x",               str(float(x))),
         ("y",               str(float(y))),
-        ("text",            _encode_str(html)),
+        ("text",            _encode_str(_escape_if_plain(html))),
         ("color",           "None"),
         ("fill_color",      "None"),
         ("stroke",          "0.65"),

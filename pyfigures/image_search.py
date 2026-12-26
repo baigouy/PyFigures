@@ -280,6 +280,18 @@ def index_folder(folder: str, describe: str = "auto", time_budget: float | None 
                 break
             chunk = todo[at:at + CHUNK]
             pictures = {}
+            # a chunk that fails is tried again later: until then a file that changed keeps
+            # its earlier entry WITH its vector (the new text was saved beside the old one)
+            before = {rel: (index.entries[rel], index.vectors[rel]) for rel, stale in chunk
+                      if stale and rel in index.entries and rel in index.vectors}
+
+            def give_up():
+                for rel, stale in chunk:
+                    if rel in before:
+                        index.entries[rel], index.vectors[rel] = before[rel]
+                    elif stale:
+                        index.entries.pop(rel, None)
+                index.save()
             for rel, stale in chunk:
                 if not stale:
                     continue                   # only the text is embedded again
@@ -313,10 +325,7 @@ def index_folder(folder: str, describe: str = "auto", time_budget: float | None 
                 if len(errors) == len(names):
                     # every request failed (key, quota, network): stop rather than
                     # go through the whole folder; what was done is kept
-                    for rel, _ in chunk:
-                        if rel not in index.vectors:
-                            index.entries.pop(rel, None)
-                    index.save()
+                    give_up()
                     raise ImageSearchUnavailable(f"Describing the images failed: {errors[0]}")
             rels = [rel for rel, _ in chunk]
             texts = [entry_text(rel, index.entries[rel].get("info", {}), index.entries[rel].get("description", ""))
@@ -326,7 +335,7 @@ def index_folder(folder: str, describe: str = "auto", time_budget: float | None 
             try:
                 vectors = embedder.embed(texts)
             except Exception as exc:
-                index.save()
+                give_up()
                 raise ImageSearchUnavailable(f"Embedding failed: {exc}") from None
             for rel, vector in zip(rels, vectors):
                 v = np.asarray(vector, dtype=np.float32)

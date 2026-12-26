@@ -315,7 +315,8 @@ def add_stack_montage(
       (1 = the first channel, as the GUI shows it).
     *lut*: LUT for the panels (e.g. "GRAY", "MATPLOTLIB_magma"), or a list per
       channel.
-    *interval* / *unit*: time (or Z step) per frame; default from the file
+    *interval* / *unit*: time (or Z step) per frame; default from the file,
+      converted when only *unit* is given
       (ImageJ finterval/tunit, LSM, OME; Z step = voxel depth). Without either,
       stamps read "frame 1, frame 2…".
     *stamps*: add the stamps; *stamp_format* e.g. "t = {value:g} {unit}";
@@ -395,6 +396,19 @@ def add_stack_montage(
     else:
         step = interval if interval is not None else info.get("vz")
         s_unit = unit if unit is not None else info.get("space_unit")
+    if step is not None and interval is None and unit is not None:
+        # the interval is the file's, in the file's unit: converted ("unit='h'" read 10 h for 10 min)
+        file_unit = info.get("time_unit") if axis_l == "t" else info.get("space_unit")
+        if axis_l == "t":
+            from pyfigures.time_stamps import UNITS, unit_name
+            sizes_of = [UNITS.get(unit_name(u)) for u in (file_unit, unit)]
+        else:
+            sizes_of = [_length_unit_factor(u) for u in (file_unit, unit)]
+        if file_unit and str(file_unit).strip().lower() != str(unit).strip().lower():
+            if None in sizes_of:
+                return (f"ERROR: the file gives {step:g} {file_unit} per frame, which cannot be converted to "
+                        f"{unit!r}: give interval in that unit too. Nothing was added.")
+            step = float(step) * sizes_of[0] / sizes_of[1]
     t0 = idx[0] if time_zero is None else int(time_zero)
 
     def stamp(f):
@@ -1024,7 +1038,7 @@ def add_orthogonal_views(
     *channel*: one channel (grayscale), counted from 1; default all channels, tinted with
       *colors* (default green+magenta / RGB).
     *z_scale*: Z step / pixel size, so the side views have true proportions —
-      read from the file's voxel size when omitted.
+      from the file's Z step and the panel's pixel size when omitted.
     *crosshair*: thin lines marking the cut position (editable annotations).
 
     The composite keeps the source's XY pixel size, so a scale bar on it is
@@ -1053,7 +1067,11 @@ def add_orthogonal_views(
     if cerr:
         return f"ERROR: {cerr}"
     if z_scale is None:
-        if info.get("vz") and info.get("vx"):
+        px, from_ = _pixel_size(src)
+        in_um = _length_unit_factor(info.get("space_unit"))
+        if info.get("vz") and px and from_ == "figure" and (in_um or not info.get("space_unit")):
+            z_scale = info["vz"] * (in_um or 1.0) / px      # the pixel size the user set, in µm
+        elif info.get("vz") and info.get("vx"):
             z_scale = info["vz"] / info["vx"]
         else:
             return ("ERROR: the file has no voxel depth — pass z_scale "

@@ -607,6 +607,57 @@ def _plot_table_error(kind: str, csv_abs: str, sel: dict, layout: dict, facet=No
     return errors[0] if errors and len(errors) == len(recs) else ""
 
 
+def _plot_draw_error(script: str, csv_abs: str) -> tuple[str, dict]:
+    """('' or why the plot of *script* (_make_data_plot_script) cannot be drawn, {facet: why
+    it is empty}): the script is run, its figure thrown away. Settings checked one by one
+    could still not fit together (an order naming a group the new rows no longer have), and
+    the reply said "changed" for a panel that showed an error."""
+    from types import SimpleNamespace
+    import matplotlib.pyplot as plt
+    if not os.path.isabs(str(csv_abs).split("::")[0]):
+        return "", {}                       # beside the figure: read when the figure is opened
+    space = {"self": SimpleNamespace(img=None), "plt": plt}
+    opened = set(plt.get_fignums())
+    try:
+        exec(compile(script, "<data plot>", "exec"), space)
+    except Exception as e:
+        return (str(e).strip() or type(e).__name__).rstrip("."), {}
+    finally:
+        for number in set(plt.get_fignums()) - opened:
+            plt.close(number)
+    rec = space.get("_rec") or {}
+    empty = rec.get("not_drawn") or {}
+    if empty and len(empty) == len(rec.get("facets") or {}):
+        return next(iter(empty.values())), {}
+    return "", empty
+
+
+def _plot_notes(spec: dict, warnings, empty: dict | None = None) -> str:
+    """The lines of a reply that say what a plot leaves out (*empty*: facets without a plot)
+    and the *warnings* of its test."""
+    kind, cleaning = spec["kind"], None
+    if kind in _TWO_FACTOR_KINDS:
+        try:
+            from staplot import api as _api
+            sel = {k: v for k, v in _sel(spec).items() if k != "subject"}
+            cleaning = _api.csv_cleaning_report(spec["csv"], kind=kind, **sel)["summary"]
+        except Exception:                   # without staplot, or a table it cannot tell about
+            cleaning = None
+        # the test's record says the rows without a group too
+        warnings = [w for w in warnings if not (cleaning and w.endswith("(not drawn, not tested)."))]
+    else:
+        from pyfigures.assistant.plot_info import data_cleaning
+        cleaning = data_cleaning(spec)
+    out = "".join(f"\nNOTE: {w}" for w in warnings)
+    if empty:
+        shown = "; ".join(f"{k} ({v})" for k, v in list(empty.items())[:4])
+        out += f"\nNOTE: {len(empty)} facet(s) without a plot: {shown}."
+    # what the plot leaves out of the CSV (empty / NA / text cells): tell the user
+    if cleaning and ("no value left out" not in cleaning or "skipped" in cleaning):
+        out += f"\nDATA: {cleaning} Tell the user what was left out."
+    return out
+
+
 def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = None,
                  columns=None, where=None, skip_rows=None) -> tuple[dict, str]:
     """(layout, error) for a data plot: *current* with the given *values* changed.
@@ -776,11 +827,7 @@ def _plot_layout(kind: str, csv_abs: str, values: dict, current: dict | None = N
                                                                for p in value):
                 return {}, 'pairs must be [["WT", "mutA"], ...]: two group names each'
             try:
-                from staplot import api as _api
-                names = [c.name for c in _api.table_from_csv(csv_abs, **_sel({"columns": columns, "where": where,
-                                                                               "skip_rows": skip_rows})).columns]
-            except ImportError:
-                names = None
+                names = _group_names(kind, csv_abs, columns, where, skip_rows)
             except Exception as e:
                 return {}, f"cannot read the groups of {csv_abs}: {e}"
             if names is not None:
@@ -1020,9 +1067,10 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
         if kind == "stacked":
             if "error" not in rec:
                 entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
-                         "test": rec["test"], "p": rec["p"], "counts": rec["counts"], **_ckw}
-                return entry, f" — {rec['test']} of the counts, p={rec['p']:.3g}", []
-            return None, f" (no test: {rec['error']})", []
+                         "test": rec["test"], "p": rec["p"], "counts": rec["counts"], **_ckw,
+                         **{k: rec[k] for k in ("warnings",) if rec.get(k)}}
+                return entry, f" — {rec['test']} of the counts, p={rec['p']:.3g}", list(rec.get("warnings") or [])
+            return None, f" (no test: {rec['error']})", list(rec.get("warnings") or [])
         elif kind == "dose_response":
             fits = rec["fits"]
             entry = {"source": "data_plot", "panel_label": label, "csv": csv_abs, "kind": kind,
@@ -1066,6 +1114,9 @@ def data_plot_stats_entry(csv_abs: str, kind: str, only_significant: bool = True
         warnings = list(rec.get("warnings", []))
     elif kind in _TWO_FACTOR_KINDS:
         entry.update(effects=rec.get("effects"))
+        if rec.get("warnings"):
+            entry["warnings"] = rec["warnings"]
+        warnings = list(rec.get("warnings") or [])
         note = f" — {rec.get('test')} recorded"
         if rec.get("split_comparisons"):
             entry["split_comparisons"] = rec["split_comparisons"]
@@ -1574,6 +1625,9 @@ def add_data_plot(
     script = _make_data_plot_script(csv_abs, kind, error, annotate_stats,
                                     only_significant, title, ylabel, xlabel,
                                     stats_mode, latex=latex, colors=plot_colors, layout=layout)
+    bad, empty = _plot_draw_error(script, csv_abs)
+    if bad:
+        return f"ERROR: this plot cannot be drawn: {bad}. Nothing was added."
 
     tree, root = _load(pyf_path)
     container, err = _get_container(root, group_path, refuse_label_rows=True)
@@ -1621,17 +1675,11 @@ def add_data_plot(
 
     loc = "canvas" if not group_path else f"group {group_path}"
     suffix = f' with label "{label}"' if label else ""
-    # say what the plot leaves out of the CSV (empty / NA / text cells): tell the user
-    from pyfigures.assistant.plot_info import data_cleaning
-    cleaning = data_cleaning({"csv": csv_abs, "kind": kind, **_ckw})
-    cleaning_note = (f"\nDATA: {cleaning} Tell the user what was left out."
-                     if cleaning and ("no value left out" not in cleaning or "skipped" in cleaning) else "")
     return (
         f"Data-plot panel ({kind}) added as index {idx} in {loc}{suffix} from "
         f"{os.path.basename(csv_abs)}{stats_note}. Reopen the figure in PyFigures "
         f"to render it."
-        + "".join(f"\nNOTE: {w}" for w in stats_warnings)
-        + cleaning_note + auto_note
+        + _plot_notes({"csv": csv_abs, "kind": kind, **_ckw}, stats_warnings, empty) + auto_note
     )
 
 
@@ -2757,6 +2805,13 @@ def edit_data_plot(
                                     new["only_significant"], new["title"], new["ylabel"], new["xlabel"],
                                     new["stats_mode"], latex=new.get("latex", False), colors=plot_colors,
                                     layout=layout)
+    bad, empty = _plot_draw_error(script, new["csv"])
+    still = ""
+    if bad:
+        if not _plot_draw_error(_decode_text(_child_text(img, "custom_loading_script")), spec["csv"])[0]:
+            return (f"ERROR: the plot cannot be drawn with these settings: {bad}. In the same call, change or clear "
+                    f"what no longer fits (order, rename, control, pairs, colors...). Nothing was changed.")
+        still = f"\nNOTE: the plot could not be drawn before this change and still cannot: {bad}."
     _set_child_text(img, "custom_loading_script", _encode_str(script))
     # measured again by the layout update, like a new plot: an edit that changes the plot's
     # shape (a violin, a broken axis, a layer, a right axis) was drawn into the old frame and
@@ -2810,7 +2865,7 @@ def edit_data_plot(
         if note:
             font_note.append(note)
     _save(tree, pyf_path, recompute=True)
-    _update_plot_stats(pyf_path, spec, new, facets, layout)
+    stats_warnings = _update_plot_stats(pyf_path, spec, new, facets, layout)
     changed = font_note + [f"{k} {spec.get(k)!r} -> {new.get(k)!r}" for k in
                ("kind", "error", "annotate_stats", "only_significant", "stats_mode", "title", "ylabel", "xlabel", "csv",
                 "columns", "where", "skip_rows", "subject") + _FACET_KEYS
@@ -2820,7 +2875,10 @@ def edit_data_plot(
         changed.append(f"colours -> {plot_colors}")
     if not changed:
         return "The data plot already had these settings; nothing was changed." + auto_note
-    return "Data plot changed: " + "; ".join(changed) + auto_note + "."
+    # another table, other rows or columns: what the plot leaves out now
+    other_data = any(spec.get(k) != new.get(k) for k in ("csv", "kind") + _TABLE_KEYS + _FACET_KEYS)
+    return ("Data plot changed: " + "; ".join(changed) + auto_note + "." + still
+            + (_plot_notes(new, stats_warnings, empty) if other_data else ""))
 
 
 def _flip_state(img) -> tuple[bool, bool]:
@@ -3578,11 +3636,13 @@ def _plot_group_count(script: str) -> int | None:
         if facets and not sel.get("columns"):
             sel["columns"] = [str(c) for c in _api.read_table(spec["csv"], spec.get("skip_rows")).columns
                               if str(c).lower() not in facets]
-        if spec["kind"] in _TWO_FACTOR_KINDS:
-            return len(_api.grouped_table_from_csv(spec["csv"], **sel).row_labels) or None
-        if spec["kind"] in _SERIES_KINDS:           # a volcano plot: up and down, the others stay grey
-            return 2 if spec["kind"] == "volcano" else len(_api.table_for(spec["csv"], spec["kind"], **sel).columns)
-        return len(_api.table_from_csv(spec["csv"], **sel).columns) or None
+        if spec["kind"] == "volcano":               # up and down, the others stay grey
+            return 2
+        # not the x levels of a two-factor plot, nor the dose or x column
+        table = _api.drawn_table(_api.table_for(spec["csv"], spec["kind"], **sel), spec["kind"],
+                                 rename=spec.get("rename") if spec["kind"] not in _TWO_FACTOR_KINDS else None,
+                                 order=spec.get("order"))
+        return len(_api.coloured_names(table, spec["kind"])) or None
     except Exception:
         return None
 
@@ -3806,24 +3866,25 @@ _TESTED_LAYOUT = ("control", "order", "rename", "normalize", "paired", "fc_thres
 def _update_plot_stats(pyf_path, old: dict, new: dict, facets: dict, layout: dict):
     """edit_data_plot: the statistics record follows the plot (another kind, table,
     test mode, stats off). Only add_data_plot wrote it, so the Methods text kept
-    the test of the plot as first made (review 2026-12-17)."""
+    the test of the plot as first made (review 2026-12-17). Returns the test's warnings."""
     from .core import _read_stats, _replace_plot_stats, _plot_stats_key
     if all(old.get(k) == new.get(k) for k in _STATS_FIELDS) \
             and all((old.get(k) or None) == (layout.get(k) or None) for k in _TESTED_LAYOUT):
-        return
+        return []
     before = _plot_stats_key(old)
     label = next((e.get("panel_label") for e in _read_stats(pyf_path)
                   if e.get("source") == "data_plot" and _plot_stats_key(e) == before), None)
-    entry = None
+    entry, warnings = None, []
     if new.get("annotate_stats", True) is not False:
         try:
-            entry, _note, _warnings = data_plot_stats_entry(
+            entry, _note, warnings = data_plot_stats_entry(
                 new["csv"], new["kind"], new.get("only_significant", True), new.get("stats_mode") or "auto",
                 label, **_sel(new), facet=facets.get("facet"), facet_row=facets.get("facet_row"),
                 **{k: layout.get(k) for k in _TESTED_LAYOUT})
         except Exception:
             entry = None
     _replace_plot_stats(pyf_path, old, new, entry)
+    return warnings
 
 
 def _decode_text(value) -> str:

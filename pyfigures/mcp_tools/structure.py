@@ -409,19 +409,20 @@ def _in_the_style_of(old: str, new: str) -> str:
     """Plain text *new* in the markup of the label *old* it replaces: the colour is in the
     markup, so a white label on a dark image became black. *new* with its own markup, or an
     *old* made of several differently written parts: colour kept at most."""
-    if not new or re.search(r"<[a-zA-Z/!][^>]*>", new):
-        return new
-    text = re.sub(r"&(?!#?\w+;)", "&amp;", new).replace("<", "&lt;").replace(">", "&gt;")
+    from .core import _MARKUP, _escape_if_plain
+    text = _escape_if_plain(new or "")
+    if not new or _MARKUP.search(new):
+        return text
     # tags (and the CSS of a Qt document) at the odd places, text at the even ones
     parts = re.split(r"(<style.*?</style>|<head.*?</head>|<[^>]+>)", old, flags=re.S | re.I)
     if len(parts) == 1:
-        return new
+        return text
     filled = [i for i in range(0, len(parts), 2) if parts[i].strip()]
     if len(filled) == 1:
         parts[filled[0]] = text
         return "".join(parts)
     colours = {c.lower() for c in re.findall(r"<font[^>]*\bcolor=[\"']?([#\w]+)", old, re.I)}
-    return f"<font color={colours.pop()}>{text}</font>" if len(colours) == 1 else new
+    return f"<font color={colours.pop()}>{text}</font>" if len(colours) == 1 else text
 
 
 @mcp.tool()
@@ -2311,16 +2312,17 @@ def stack_with_image(
     if not target_group_path:
         return "ERROR: the target must be inside a row or column (target_group_path is empty)."
     tree, root = _load(pyf_path)
-    holder, err = _navigate_group(root, target_group_path)
+    _content, err = _get_container(root, target_group_path, refuse_label_rows=True)
     if err:
-        return f"ERROR (target): {err}"
+        return f"ERROR (target): {err} Nothing was changed."
+    holder, _err = _navigate_group(root, target_group_path)
     holder_content = holder.find("content")
     targets = [c for c in holder_content if c.tag == "Image2D"] if holder_content is not None else []
     if not 0 <= target_image_index < len(targets):
         return f"ERROR: target_image_index {target_image_index} out of range ({len(targets)} images)."
-    src_container, err = _get_container(root, src_group_path)
+    src_container, err = _get_container(root, src_group_path, refuse_label_rows=True)
     if err:
-        return f"ERROR (source): {err}"
+        return f"ERROR (source): {err} Nothing was changed."
     sources = [c for c in src_container if c.tag == "Image2D"]
     if not 0 <= src_image_index < len(sources):
         return f"ERROR: src_image_index {src_image_index} out of range ({len(sources)} images)."
@@ -2535,7 +2537,7 @@ def set_image_property(
       │ "True" / "False"                │ boolean fields (isText, …)         │
       │ "3" / "0.5"                     │ numeric fields (opacity, theta, …) │
       │ "['GREEN', 'RED', None]"        │ LUTs (channel colour maps)         │
-      │ "max" / "min" / "mean"          │ projection type                    │
+      │ "max" / "min" / "avg"           │ projection type                    │
       │ "Arial"                         │ font name                          │
       │ "/path/to/data.csv"             │ filename / serie_to_open           │
       │ "{'min_value':0,'max_value':1}" │ normalization dict                 │
@@ -2639,8 +2641,18 @@ def set_image_property(
             value = int(text, 16) if text.lower().startswith("0x") else _color_to_int(value)
         except (ValueError, TypeError, KeyError):
             return f"ERROR: {value!r} is not a colour (a name such as white, or #RRGGBB)."
+    if property_name == "isText" and str(value).strip().lower() == "true" \
+            and _child_text(imgs[image_index], "filename") not in (None, "", "None"):
+        return ("ERROR: isText marks the cells of a label row; this panel shows an image, which would no longer "
+                "be drawn. To add text use add_annotation or add_label_row. Nothing was changed.")
+    from .core import _placement_error, _property_to_store
+    value, err = _property_to_store(property_name, value)
+    if err:
+        return f"ERROR: {err} Nothing was changed."
     if property_name == "placement":
         raw = str(value).strip()
+        if _placement_error(raw):
+            return f"ERROR: {_placement_error(raw)}. Nothing was changed."
     elif property_name == "normalization" and value not in (None, "None", "null", ""):
         from .core import _normalization_to_store
         raw, bad = _normalization_to_store(value)
@@ -2846,6 +2858,8 @@ def add_scripted_image(
         return (f"ERROR: the panel script failed: {failure_message(report)}\nNothing was added. The script must "
                 "set self.img to a matplotlib Figure (best: vector, its text follows the figure's fonts), "
                 "a NumPy image or the path of an SVG / PDF file it wrote; plt, np, self, file_path are defined.")
+    from pyfigures.poster.poster_trust import remember
+    remember([script])                  # it ran here already: a poster draws it without asking
     tree, root = _load(pyf_path)
     container, err = _get_container(root, group_path, refuse_label_rows=True)
     if err:

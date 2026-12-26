@@ -1212,9 +1212,10 @@ def clone_image(
 
     clone = copy.deepcopy(src_imgs[src_image_index])
 
-    dst_cont, err = _get_container(root, dst_group_path)
+    is_label = (_child_text(clone, "isText") or False) not in (False, "False")
+    dst_cont, err = _get_container(root, dst_group_path, refuse_label_rows=not is_label)
     if err:
-        return f"ERROR (destination): {err}"
+        return f"ERROR (destination): {err} Nothing was changed."
 
     if dst_image_index < 0:
         _append_image(dst_cont, clone, is_root=(not dst_group_path))

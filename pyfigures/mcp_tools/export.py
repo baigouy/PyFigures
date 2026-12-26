@@ -1519,24 +1519,37 @@ def consolidate_figure(pyf_path: str, out_pyf: str, download_remote: bool = Fals
     panel shows (raw pixels with omero-py, channel colours, windows, pixel
     size), any other URL as the file itself. Private OMERO images need a login
     (OMERO_USERNAME / OMERO_PASSWORD). Images that could not be downloaded keep
-    their link and are listed in ``not_downloaded``.
+    their link and are listed in ``not_downloaded``; files that could not be copied
+    (missing...) keep their path and are listed in ``not_copied``: tell the user.
     """
     if not out_pyf.lower().endswith(".pyf"):
         return "ERROR: out_pyf must end in .pyf."
     if not os.path.isfile(pyf_path):
         return f"ERROR: no such .pyf file: {pyf_path}"
     out_pyf = os.path.abspath(out_pyf)
+    # another figure was there (the tool wrapper keeps a copy of it, sidecars included)
+    from . import outputs
+    other = outputs.key(out_pyf) != outputs.key(pyf_path) and not outputs.ours(out_pyf, [pyf_path])
     args = ["consolidate", pyf_path, out_pyf]
     if download_remote:
         args.append("--download-remote")
     ok, msg = _run_headless_op(args)
     if not ok:
         return f"ERROR: {msg}"
-    not_downloaded = []
+    if other:       # its caption and statistics are not this figure's
+        from pyfigures.history import SIDECAR_EXTS
+        for ext in SIDECAR_EXTS:
+            stale = os.path.splitext(out_pyf)[0] + ext
+            if ext != ".sources.json" and os.path.isfile(stale) \
+                    and not os.path.isfile(os.path.splitext(os.path.abspath(pyf_path))[0] + ext):
+                os.remove(stale)
+    not_downloaded, not_copied = [], []
     for line in msg.splitlines():
-        if line.startswith("NOT_DOWNLOADED\t"):
-            _, url, err = (line.split("\t", 2) + ["", ""])[:3]
-            not_downloaded.append({"url": url, "error": err})
+        what, path, err = (line.split("\t", 2) + ["", ""])[:3]
+        if what == "NOT_DOWNLOADED":
+            not_downloaded.append({"url": path, "error": err})
+        elif what == "NOT_COPIED":
+            not_copied.append({"file": path, "reason": err})
     files_dir = os.path.splitext(out_pyf)[0] + ".files"
     out = {
         "output": out_pyf,
@@ -1544,6 +1557,10 @@ def consolidate_figure(pyf_path: str, out_pyf: str, download_remote: bool = Fals
     }
     if download_remote:
         out["not_downloaded"] = not_downloaded
+    if not_copied:
+        out["not_copied"] = not_copied
+        out["warning"] = (f"{len(not_copied)} file(s) are NOT in the bundle; the figure keeps their "
+                          f"original path, so it is not self-contained.")
     return json.dumps(out, ensure_ascii=False, indent=2)
 
 
@@ -1584,6 +1601,33 @@ def _free_folder(folder: str) -> str:
     return f"{folder}_{k}"
 
 
+def _not_from_a_bundle(out_dir: str, names: list[str]) -> list[str]:
+    """The files *names* of *out_dir* that export_source_data did not write there, or that
+    were changed since (the user's own methods.txt was replaced)."""
+    from . import outputs
+    manifest = os.path.join(out_dir, "MANIFEST.txt")
+    try:
+        with open(manifest, encoding="utf-8", errors="replace") as f:
+            bundle = f.readline().startswith("Source data for: ")
+    except OSError:
+        bundle = False
+    # a bundle this computer has no record of (made by an earlier version or elsewhere):
+    # its files were written together, just before the manifest
+    unrecorded = bundle and outputs.key(manifest) not in outputs._written()
+    found = []
+    for name in names:
+        path = os.path.join(out_dir, name)
+        if not os.path.exists(path) or outputs.ours(path):
+            continue
+        if unrecorded and abs(os.path.getmtime(path) - os.path.getmtime(manifest)) < 600:
+            continue
+        found.append(name)
+    sources = os.path.join(out_dir, "sources")
+    if not bundle and os.path.isdir(sources) and os.listdir(sources):
+        found.append("a folder 'sources'")
+    return found
+
+
 @mcp.tool()
 def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                        image_format: str = "png") -> str:
@@ -1621,19 +1665,19 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
     sources_dir = os.path.join(out_dir, "sources")
     # the bundle's figure.png could be a source image of the figure (bundle written into the
     # figure's own folder): it was deleted
-    from .app import _output_clash
-
-    def _writes(pyf_path, out_path):
-        pass
-    if _output_clash(_writes, (), {"pyf_path": pyf_path,
-                                   "out_path": os.path.join(out_dir, f"figure.{image_format}")}):
-        return (f"ERROR: figure.{image_format} in {out_dir} is a source image of the figure, and the bundle "
-                f"writes a file of that name. Give a new, empty folder as out_dir. Nothing was written.")
-    # only an earlier bundle's figure is this tool's to replace
-    if os.path.exists(os.path.join(out_dir, f"figure.{image_format}")) \
-            and not os.path.isfile(os.path.join(out_dir, "MANIFEST.txt")):
-        return (f"ERROR: {out_dir} already holds a figure.{image_format} that is not from an earlier bundle. "
-                f"Give a new folder as out_dir, e.g. {_free_folder(out_dir)}. Nothing was written.")
+    from . import outputs
+    names = [f"figure.{image_format}", "caption.txt", "statistics.json", "methods.txt", "MANIFEST.txt"]
+    used = outputs.in_use(pyf_path)
+    for name in names:
+        what = used.get(outputs.key(os.path.join(out_dir, name)))
+        if what:
+            return (f"ERROR: {name} in {out_dir} is {what}, and the bundle writes a file of that name. "
+                    f"Give a new, empty folder as out_dir. Nothing was written.")
+    # only an earlier bundle's files are this tool's to replace
+    theirs = _not_from_a_bundle(out_dir, names)
+    if theirs:
+        return (f"ERROR: {out_dir} already holds {', '.join(theirs)}, not from an earlier bundle or changed "
+                f"since. Give a new folder as out_dir, e.g. {_free_folder(out_dir)}. Nothing was written.")
     os.makedirs(sources_dir, exist_ok=True)
 
     try:
@@ -1682,6 +1726,22 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
     manifest_lines = [f"Source data for: {os.path.basename(pyf_path)}", ""]
     panels_info = []
     used_names: set[str] = set()
+    written = [fig_out] if figure_ok else []
+
+    def _free(name, taken_by_user):
+        """Whether *name* in sources/ can be written: not used in this bundle, nor a file
+        put or changed there by the user."""
+        return name not in used_names and not taken_by_user(os.path.join(sources_dir, name))
+
+    def _changed_copy(src):
+        def check(dest):
+            if not os.path.isfile(dest) or outputs.ours(dest):
+                return False
+            a, b = os.stat(dest), os.stat(src)
+            return (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)) \
+                and outputs.key(dest) in recorded
+        return check
+    recorded = outputs._written()
     idx = 0
     row_map = _row_letter_map(root)
     # panels only: an inset (an Image2D in a panel's annotations) is part of its panel
@@ -1704,7 +1764,7 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                 base = f"{tag}__{os.path.basename(s)}"
                 dest = base
                 k = 1
-                while dest in used_names:
+                while not _free(dest, _changed_copy(s)):
                     dest = f"{tag}_{k}__{os.path.basename(s)}"
                     k += 1
                 used_names.add(dest)
@@ -1713,6 +1773,7 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                         shutil.copytree(s, os.path.join(sources_dir, dest), dirs_exist_ok=True)
                     else:
                         shutil.copy2(s, os.path.join(sources_dir, dest))
+                        written.append(os.path.join(sources_dir, dest))
                     copied.append(dest)
                 except OSError as e:     # said, not dropped silently
                     copied.append(f"(could not copy {os.path.basename(str(s))}: {e.strerror or e})")
@@ -1722,7 +1783,7 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
         if script and not any(os.path.exists(s) for s in srcs):
             # two panels of one lettered row have the same tag
             sname, k = f"{tag}__script.py", 1
-            while sname in used_names:
+            while not _free(sname, lambda p: outputs.key(p) in recorded and not outputs.ours(p)):
                 sname = f"{tag}_{k}__script.py"
                 k += 1
             used_names.add(sname)
@@ -1730,6 +1791,7 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
                 with open(os.path.join(sources_dir, sname), "w", encoding="utf-8") as f:
                     f.write(script)
                 copied.append(sname)
+                written.append(os.path.join(sources_dir, sname))
             except Exception:
                 pass
         manifest_lines.append(f"Panel {label}: " + (", ".join(copied) if copied
@@ -1768,6 +1830,11 @@ def export_source_data(pyf_path: str, out_dir: str, dpi: int = 300,
 
     with open(os.path.join(out_dir, "MANIFEST.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(manifest_lines) + "\n")
+    written += [os.path.join(out_dir, "MANIFEST.txt")]
+    written += [os.path.join(out_dir, name) for name, done in (
+        ("caption.txt", caption_written), ("statistics.json", stats_entries), ("methods.txt", methods_written))
+        if done]
+    outputs.wrote(*written)          # made again later: these are replaced without a question
 
     return json.dumps({
         "output_dir": out_dir,
@@ -1802,7 +1869,115 @@ def _panel_scalebar_info(img: ET.Element):
     except (TypeError, ValueError):
         w = None
     legend = _strip_tags(_decode(sb.findtext("legend")) or "").strip()
-    return {"width": w, "legend": legend or None}
+    from .overlays import _legend_colour
+    try:
+        thickness = float(sb.findtext("bar_height_in_px") or 3)
+    except ValueError:
+        thickness = 3.0
+    return {"width": w, "legend": legend or None, "corner": _corner_of(sb), "thickness": thickness,
+            "colour": _colour_name(sb.findtext("bar_color")) or "#ffffff",
+            "text_colour": _colour_name(_legend_colour(sb)) if legend else None}
+
+
+def _corner_of(el) -> str:
+    """'top left', however it is written ('Top-Left')."""
+    return " ".join(re.split(r"[\s\-_]+", str(_decode(el.findtext("placement")) or "").strip().lower()))
+
+
+def _colour_name(value) -> str | None:
+    """'#rrggbb' of a stored colour number, None when there is none."""
+    try:
+        return f"#{int(value) & 0xFFFFFF:06x}"
+    except (TypeError, ValueError):
+        return None
+
+
+def _panel_label_looks(img: ET.Element) -> dict:
+    """{(text, how many of the same came before): {what: value}} of a panel's labels."""
+    from .annotations import _text_colours
+    from .core import _html_font_family, _html_font_pt
+    annots, out, seen = img.find("annotations"), {}, {}
+    for a in annots.findall("TAText2D") if annots is not None else []:
+        html = str(_decode(a.findtext("text")) or "")
+        text = _strip_tags(html).strip()
+        if not text:
+            continue
+        seen[text] = seen.get(text, -1) + 1
+        look = {"colour": "#%06x" % _text_colours(html)[-1], "font": _html_font_family(html),
+                "size": _html_font_pt(html),
+                "bold": bool(re.search(r"<(?:b|strong)\b|font-weight\s*:\s*(?:bold|[6-9]00)", html, re.I)),
+                "italic": bool(re.search(r"<(?:i|em)\b|font-style\s*:\s*italic", html, re.I)),
+                "box": _colour_name(a.findtext("fill_color"))}
+        corner = _corner_of(a)
+        if corner and corner != "none":
+            look["corner"] = corner
+        else:                            # placed by hand, in image pixels
+            try:
+                look["place"] = (round(float(a.findtext("x"))), round(float(a.findtext("y"))))
+            except (TypeError, ValueError):
+                pass
+        out[(text, seen[text])] = look
+    return out
+
+
+# what a panel shows besides its pixels: (stored field, name, value when absent)
+_LOOK_FIELDS = (("opacity", "opacity", 1.0), ("border_size", "border width", 0.0), ("border_color", "border colour", None),
+                ("fill_color", "background", None), ("publication_style", "plot style", None),
+                ("publication_font_size", "plot font size", None), ("publication_line_width", "plot line width", None),
+                ("publication_font", "plot font", None), ("publication_text_parts", "plot text styles", None))
+
+
+def _panel_look(img: ET.Element) -> dict:
+    out = {}
+    for tag, name, absent in _LOOK_FIELDS:
+        v = _decode(img.findtext(tag))
+        if v in (None, "", "None"):
+            v = absent
+        elif tag.endswith("_color"):
+            v = _colour_name(v) or v
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            v = float(v)
+        out[name] = v
+    if not out["border width"]:
+        out.pop("border colour")                      # no border: its colour shows nowhere
+    return out
+
+
+def _script_changes(old: str | None, new: str | None) -> str | None:
+    """What differs between two panel scripts (the settings of a plot, by name)."""
+    if (old or "") == (new or ""):
+        return None
+    from pyfigures.assistant.plot_info import parse_data_plot
+    from pyfigures import seaborn_plot, table_panel
+    if old and new:
+        for read in (parse_data_plot, seaborn_plot.parse, table_panel.parse):
+            try:
+                a, b = read(old), read(new)
+            except Exception:
+                continue
+            if isinstance(a, dict) and isinstance(b, dict):
+                found = [f"{k}: {a.get(k)!r} -> {b.get(k)!r}" for k in dict.fromkeys([*a, *b])
+                         if a.get(k) != b.get(k)
+                         # the same table in another folder: its content is compared on its own
+                         and not (k == "csv" and os.path.basename(str(a.get(k))) == os.path.basename(str(b.get(k))))]
+                return "; ".join(found) or None
+    # paths aside: a moved figure is not a changed one
+    def bare(s):
+        return re.sub(r"""(['"])(?:[A-Za-z]:)?[\\/][^'"\n]*[\\/]([^'"\n\\/]+)\1""", r"\1\2\1", s or "")
+    return "its script changed" if bare(old) != bare(new) else None
+
+
+def _other_content(old: list[str], new: list[str]) -> list[str]:
+    """The files of the same name whose content differs between two versions."""
+    from pyfigures.plot_tables import _same_file, split_sheet
+    out = []
+    for a, b in zip(old, new):
+        a, b = split_sheet(a)[0], split_sheet(b)[0]
+        if os.path.basename(a) == os.path.basename(b) and os.path.normcase(os.path.abspath(a)) != \
+                os.path.normcase(os.path.abspath(b)) and os.path.isfile(a) and os.path.isfile(b) \
+                and not _same_file(a, b):
+            out.append(os.path.basename(a))
+    return out
 
 
 def _numbered(adj):
@@ -1886,6 +2061,10 @@ def _diff_panel_signatures(pyf_path: str) -> list[dict]:
             "adjustments": {a["type"] + (f" {j}" if j else ""): (a["text"], repr(a["detail"]))
                             for j, a in _numbered(adj)},
             "drawings": _panel_drawings(img),
+            "label_looks": _panel_label_looks(img),
+            "look": _panel_look(img),
+            "script": _decode(img.findtext("custom_loading_script")),
+            "sources": _panel_source_files(fn, _decode(img.findtext("custom_loading_script"))),
             "px_to_unit": pxu,
             "geometry": geom,
         })
@@ -1964,6 +2143,26 @@ def _match_and_diff(old_sigs, new_sigs, move_tol: float = 2.0):
                    (("changed", gone & come), ("added", come - gone), ("removed", gone - come))
                    for kind, n in sorted(c.items())]
             changes.append({"type": "drawing_changed", "panel": f, "detail": f"on '{f}': " + ", ".join(det)})
+        for label in o["label_looks"]:
+            was, now = o["label_looks"][label], nw["label_looks"].get(label)
+            det = [f"{what} {was.get(what)} -> {now.get(what)}" for what in dict.fromkeys([*was, *now])
+                   if was.get(what) != now.get(what)
+                   # a font or size one of them does not name is the figure's, not a change
+                   and not (what in ("font", "size") and None in (was.get(what), now.get(what)))] if now else []
+            if det:
+                changes.append({"type": "label_style_changed", "panel": f,
+                                "detail": f"label '{label[0]}' on '{f}': " + ", ".join(det)})
+        det = [f"{what} {o['look'].get(what)} -> {nw['look'].get(what)}"
+               for what in dict.fromkeys([*o["look"], *nw["look"]]) if o["look"].get(what) != nw["look"].get(what)]
+        if det:
+            changes.append({"type": "appearance_changed", "panel": f, "detail": f"'{f}': " + ", ".join(det)})
+        det = _script_changes(o["script"], nw["script"])
+        # (a merge's settings are in its adjustments; a script added or removed too)
+        if det and o["script"] and nw["script"] and o["adjustments"] == nw["adjustments"]:
+            changes.append({"type": "plot_changed", "panel": f, "detail": f"'{f}': {det}"})
+        for name in _other_content(o["sources"], nw["sources"]):
+            changes.append({"type": "file_changed", "panel": f,
+                            "detail": f"{name}: another file of the same name, with other content"})
         if o["px_to_unit"] != nw["px_to_unit"]:
             changes.append({"type": "pixel_size_changed", "panel": f,
                             "detail": f"pixel size on '{f}': {o['px_to_unit']} -> {nw['px_to_unit']}"})
@@ -1979,8 +2178,8 @@ def diff_figures(old_pyf: str, new_pyf: str) -> str:
     order) and reports, as structured JSON: panels **added / removed / moved /
     resized**, **scale-bar** changes (added/removed/length), **label / text**
     edits, **image-adjustment** changes (LUT, brightness/contrast, crop, rotation,
-    flip, projection, custom script), **pixel-size** changes, and a **caption**
-    change (from the sidecars). For a visual side-by-side with a pixel-difference
+    flip, projection, custom script), **plot settings**, opacity, borders, colours,
+    **pixel-size** changes, and a **caption** change (from the sidecars). For a visual side-by-side with a pixel-difference
     overlay, use export_figure_diff.
 
     Example::
@@ -1997,6 +2196,12 @@ def diff_figures(old_pyf: str, new_pyf: str) -> str:
         return f"ERROR: could not analyse figures — {type(e).__name__}: {e}"
 
     changes = _match_and_diff(old_sigs, new_sigs)
+
+    pages = [_colour_name(ET.parse(p).getroot().findtext("SerializableGUIparameters/background"))
+             for p in (old_pyf, new_pyf)]
+    if pages[0] != pages[1]:
+        changes.append({"type": "page_changed", "panel": None,
+                        "detail": f"page background {pages[0]} -> {pages[1]}"})
 
     # caption change (sidecars)
     o_title, o_cap = _read_caption(old_pyf)

@@ -137,7 +137,21 @@ def received(canvas, tmp_path):
     p = str(tmp_path / "received.pyfposter")
     canvas.save(p)
     ran.unlink()                                        # (adding the panel tried its script)
+    from pyfigures.poster import poster_trust
+    os.remove(poster_trust._store())                    # another computer made this figure
     return p, pyf, ran
+
+
+def test_a_figure_scripted_here_needs_no_yes(tmp_path):
+    """An assistant that adds a scripted panel then puts the figure on a poster: the script
+    ran on this computer already."""
+    from pyfigures import mcp_server as M
+    from pyfigures.mcp_tools import poster as P
+    pyf, p = str(tmp_path / "mine.pyf"), str(tmp_path / "mine.pyfposter")
+    M.create_figure(pyf, mode="groups", num_groups=1, orientation="X", spacing=3)
+    M.add_scripted_image(pyf, [0], "self.img = np.zeros((50, 50, 3), dtype=np.uint8)")
+    ok(P.create_poster(p))
+    assert not P.add_poster_image(p, pyf).startswith("ERROR")
 
 
 def test_a_received_poster_does_not_run_its_scripts(received, tmp_path):

@@ -219,9 +219,9 @@ def test_groups_are_counted_on_the_columns_and_rows_the_plot_uses(tmp_path, qapp
     pyf = _figure(tmp_path)
     M.add_data_plot(pyf, [0], tidy_csv, kind="bar", columns=["genotype", "area"], where="day == 7")
     M.add_data_plot(pyf, [0], tidy_csv, kind="grouped", columns=["genotype", "sex", "area"])
-    M.add_data_plot(pyf, [0], tidy_csv, kind="grouped", columns=["genotype", "day", "area"])
+    M.add_data_plot(pyf, [0], tidy_csv, kind="grouped", columns=["day", "genotype", "area"])
     out = M.set_figure_colors(pyf, ["magenta", "green"])
-    assert "(3 groups)" in out                          # only the plot of the three days
+    assert "(3 groups)" in out                          # only the plot coloured by day (three days)
 
 
 def _plot_record(pyf):

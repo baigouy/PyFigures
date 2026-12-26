@@ -1018,7 +1018,7 @@ def write_jsx(scene, out_path):
         "#target illustrator",
         "(function () {",
         "var here = File($.fileName).parent;",
-        "var assets = here.fsName + '/" + assets_name + "/';",
+        "var assets = here.fsName + '/' + " + json.dumps(assets_name) + " + '/';",
         "var doc = app.documents.add(DocumentColorSpace.RGB, %s, %s);" % (_r(W), _r(H)),
         "doc.artboards[0].artboardRect = [0, 0, %s, %s];" % (_r(W), _r(-H)),
         "var layer = doc.layers[0]; layer.name = 'PyFigures';",

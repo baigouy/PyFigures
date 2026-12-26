@@ -195,45 +195,49 @@ def fonts_report(out_json: str, resolve=()) -> str:
     return out_json
 
 
-def consolidate(pyf_path: str, out_pyf: str, download_remote: bool = False, failed=None) -> str:
+def consolidate(pyf_path: str, out_pyf: str, download_remote: bool = False, failed=None,
+                not_copied=None) -> str:
     """Copy every referenced image next to *out_pyf* (in a .files folder) and
     save a self-contained figure — the GUI's Save & Consolidate, headless.
 
     Remote images (http(s), OME-Zarr URLs, OMERO links) stay links, unless
     *download_remote*: then they are saved into the bundle too. Downloads that
-    fail keep their link and are appended to *failed* as (url, error)."""
+    fail keep their link and are appended to *failed* as (url, error); files that
+    could not be copied keep their path and go to *not_copied* as (path, reason)."""
     out_pyf = _os.path.abspath(out_pyf)
     if not out_pyf.lower().endswith(".pyf"):
         raise ValueError("consolidation output must end in .pyf")
     app, gui = _build_gui(pyf_path)  # noqa: F841 (keep app alive)
     try:
-        from batoolset.files.tools import (
-            smartly_consolidate_files_to_reduce_dupes, consolidate_files2)
-        from batoolset.files.tools import smart_name_parser
+        from pyfigures.bundle import bundle_files, bundle_script_files, renamed
 
-        panel = gui.paint.EZFIG_panel
-        names, _imgs = panel.get_full_list_ofimages2D_for_consolidation()
-        files_dir = smart_name_parser(out_pyf, "TA") + ".files"
-        names, consolidated = smartly_consolidate_files_to_reduce_dupes(names, files_dir,
-                                                                        download_remote=download_remote)
-        not_downloaded = consolidate_files2(files_dir, names, consolidated, download_remote=download_remote)
-        if failed is not None:
-            failed.extend(not_downloaded or [])
-        gui._save_state_to_file(out_pyf)
-        gui.reload_state(out_pyf, append=False, skip_add_to_stack=True)
-        # point every panel at its copy (as the GUI's Save & Consolidate does);
-        # without this the "self-contained" figure still linked the originals
-        _, imgs = gui.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
+        names, imgs = gui.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
+        files_dir = _os.path.splitext(out_pyf)[0] + ".files"
+        copies, not_downloaded, left = bundle_files(names, files_dir, download_remote=download_remote)
+        # point every panel at its copy (without this the "self-contained" figure still
+        # linked the originals); one that could not be copied keeps its path
         for img in imgs:
-            img.consolidate_names(names, consolidated)
+            img.filename = renamed(img.filename, copies)
         gui._save_state_to_file(out_pyf)
-        # the tables of plot panels (CSV, Excel...) join the images in the bundle
+        # the tables of plot panels (CSV, Excel...) and the channels of the merges join
+        # the images in the bundle
         from pyfigures.plot_tables import consolidate_plot_tables
         consolidate_plot_tables(out_pyf, files_dir)
+        left += bundle_script_files(out_pyf, files_dir)
+        if failed is not None:
+            failed.extend(not_downloaded)
+        if not_copied is not None:
+            not_copied.extend(left)
         src_base = _os.path.splitext(_os.path.abspath(pyf_path))[0]
         dst_base = _os.path.splitext(out_pyf)[0]
         if src_base != dst_base:
             gui._copy_sidecars(src_base, dst_base)
+        # its sources are the copies now: the next open compares with these
+        try:
+            from pyfigures.source_snapshot import record
+            record(out_pyf)
+        except Exception as e:
+            sys.stderr.write(f"source snapshot not recorded: {type(e).__name__}: {e}\n")
     finally:
         _release(gui)
     if not _os.path.isfile(out_pyf):
@@ -297,12 +301,14 @@ def _main(argv=None) -> int:
         elif args.op == "editable":
             out = export_editable(args.pyf_path, args.out_path, args.format)
         else:
-            failed = []
+            failed, not_copied = [], []
             out = consolidate(args.pyf_path, args.out_path, download_remote=args.download_remote,
-                              failed=failed)
+                              failed=failed, not_copied=not_copied)
             # one line per remote image that stayed a link (read by the MCP tool)
             for url, err in failed:
                 out += f"\nNOT_DOWNLOADED\t{url}\t{err}"
+            for path, why in not_copied:
+                out += f"\nNOT_COPIED\t{path}\t{why}"
     except Exception as e:
         sys.stderr.write(f"ERROR: {type(e).__name__}: {e}\n")
         return 1

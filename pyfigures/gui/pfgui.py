@@ -38,8 +38,7 @@ from batoolset.lists.tools import find_all_objects_of_type, find_first_index, fi
 from batoolset.pyqts.tools import get_html_text_with_font, get_shape_after_rotation_and_crop
 from pyfigures.gui.ctrl_key import getCtrlModifierAsString
 import os
-from batoolset.files.tools import write_string_to_file, read_string_from_file, consolidate_files, \
-    smartly_consolidate_files_to_reduce_dupes, consolidate_files2
+from batoolset.files.tools import write_string_to_file, read_string_from_file, consolidate_files
 from batoolset.serializations.tools import deserialize_to_dict, has_custom_script, clone_object
 from batoolset.serializations.tools import clone_object, object_to_xml, create_object
 from pyfigures.gui.emptyimagedialog import EmptyImageParametersWidget
@@ -9054,67 +9053,47 @@ class EZFIG_GUI(QMainWindow):
         if output_filename:
             self._flush_pending_checkpoints()      # an edit made just before goes in too
 
-            # this is the consolidation code first attempt
-            full_list_of_filenames_to_consolidate, full_list_of_images = self.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
-            # print('full list of images', full_list_of_images)
-            # print('len', len(full_list_of_images))
-            # print('full_list_of_filenames_to_consolidate', full_list_of_filenames_to_consolidate)
-            # print('len2', len(full_list_of_filenames_to_consolidate))
-            # now print the consolidated files and the expected filenames
-
+            # the same code as consolidate_figure (MCP): nothing in the folder is deleted, a file
+            # that cannot be copied keeps its path and is told
+            from pyfigures.bundle import bundle_files, bundle_script_files, renamed
+            from pyfigures.plot_tables import consolidate_plot_tables
+            names, images = self.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
             save_output_folder = smart_name_parser(output_filename, 'TA') + '.files'
 
             # remote images (URLs, OME-Zarr on a server, OMERO links) stay
             # links unless the user asks to download them (default: no)
-            download_remote = False
-            n_remote = len({f for f in full_list_of_filenames_to_consolidate
+            n_remote = len({f for f in names
                             if isinstance(f, str) and f.lower().startswith(('http://', 'https://'))})
-            if n_remote:
-                download_remote = self._ask_download_remote(n_remote)
-
-            # full_list_of_filenames_to_consolidate, consolidated_file_list = smartly_consolidate_files_to_reduce_dupes(full_list_of_filenames_to_consolidate,'mock_folder.files')
-            full_list_of_filenames_to_consolidate, consolidated_file_list = smartly_consolidate_files_to_reduce_dupes(
-                full_list_of_filenames_to_consolidate, save_output_folder, download_remote=download_remote)
-            # print('debug1', len(full_list_of_filenames_to_consolidate) == len(consolidated_file_list))
-            # print('debug2', len(full_list_of_filenames_to_consolidate), len(consolidated_file_list))
-
-            # for f1, f2 in zip(full_list_of_filenames_to_consolidate, consolidated_file_list):
-            #     print(f1, '->', f2)
+            download_remote = self._ask_download_remote(n_remote) if n_remote else False
 
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                not_downloaded = consolidate_files2(save_output_folder, full_list_of_filenames_to_consolidate,
-                                                    consolidated_file_list, download_remote=download_remote)
+                copies, not_downloaded, not_copied = bundle_files(names, save_output_folder,
+                                                                  download_remote=download_remote)
             finally:
                 QApplication.restoreOverrideCursor()
-            if not_downloaded:
-                QMessageBox.warning(self, 'Some remote images were not downloaded',
-                                    'These images could not be downloaded and stay links:\n\n'
-                                    + '\n'.join(f'{url}\n    {err}' for url, err in not_downloaded))
-
-            # clone all and save it as a .pyf file
 
             # caption / stats / alt text of the figure before it becomes the new file
             sidecar_base_before = self._sidecar_base()
 
-            # save all
+            for image in images:
+                image.filename = renamed(image.filename, copies)
             self._save_state_to_file(output_filename)
+            # the tables of plot panels (CSV, Excel...) and the channels of the merges join the
+            # images in the bundle, then the figure is reloaded so it reads the copies
+            consolidate_plot_tables(output_filename, save_output_folder)
+            not_copied += bundle_script_files(output_filename, save_output_folder)
             self.reload_state(output_filename, append=False, skip_add_to_stack=True)
-
-            # now list all images again and replace the names in the files by the consolidated version and then save it again with same name
-
-            _, full_list_of_images = self.paint.EZFIG_panel.get_full_list_ofimages2D_for_consolidation()
-
-            for elm in full_list_of_images:
-                elm.consolidate_names(full_list_of_filenames_to_consolidate, consolidated_file_list)
-                # proceed to replacement directly within the file
-
-            self._save_state_to_file(output_filename)
-            # the tables of plot panels (CSV, Excel...) join the images in the bundle,
-            # then the figure is reloaded so its plots read the copies
-            from pyfigures.plot_tables import consolidate_plot_tables
-            if consolidate_plot_tables(output_filename, save_output_folder):
-                self.reload_state(output_filename, append=False, skip_add_to_stack=True)
+            if not_downloaded:
+                QMessageBox.warning(self, 'Some remote images were not downloaded',
+                                    'These images could not be downloaded and stay links:\n\n'
+                                    + '\n'.join(f'{url}\n    {err}' for url, err in not_downloaded))
+            if not_copied:
+                QMessageBox.warning(self, 'Some files are not in the folder',
+                                    'These files could not be copied. The figure keeps their original place, so it '
+                                    'does not hold everything:\n\n'
+                                    + '\n'.join(f'{path}\n    {why}' for path, why in not_copied[:15])
+                                    + (f'\n... and {len(not_copied) - 15} more' if len(not_copied) > 15 else ''))
             # caption / stats sidecars follow the figure to its consolidated file
             self._move_sidecars(sidecar_base_before, os.path.splitext(output_filename)[0])
             # its sources are the copies now: the next open compares with these
