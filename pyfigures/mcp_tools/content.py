@@ -639,7 +639,8 @@ def _plot_notes(spec: dict, warnings, empty: dict | None = None) -> str:
     if kind in _TWO_FACTOR_KINDS:
         try:
             from staplot import api as _api
-            sel = {k: v for k, v in _sel(spec).items() if k != "subject"}
+            from pyfigures.assistant.plot_info import without_facets
+            sel = {k: v for k, v in _sel(without_facets(spec)).items() if k != "subject"}
             cleaning = _api.csv_cleaning_report(spec["csv"], kind=kind, **sel)["summary"]
         except Exception:                   # without staplot, or a table it cannot tell about
             cleaning = None
@@ -1679,7 +1680,8 @@ def add_data_plot(
         f"Data-plot panel ({kind}) added as index {idx} in {loc}{suffix} from "
         f"{os.path.basename(csv_abs)}{stats_note}. Reopen the figure in PyFigures "
         f"to render it."
-        + _plot_notes({"csv": csv_abs, "kind": kind, **_ckw}, stats_warnings, empty) + auto_note
+        + _plot_notes({"csv": csv_abs, "kind": kind, "facet": facet, "facet_row": facet_row, **_ckw},
+                      stats_warnings, empty) + auto_note
     )
 
 

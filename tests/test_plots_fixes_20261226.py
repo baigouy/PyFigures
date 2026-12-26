@@ -208,3 +208,18 @@ def test_an_ec50_outside_the_doses_is_told(pyf, tmp_path):
     y = 100 * dose / (50 + dose) + np.random.default_rng(0).normal(0, .05, 15)
     said = C.add_data_plot(pyf, [], _save(tmp_path, pd.DataFrame({"dose": dose, "far": y})), kind="dose_response")
     assert "NOTE: far: the fitted EC50" in said and "outside the doses tested" in said
+
+
+@pytest.mark.parametrize("kind", ["bar", "grouped"])
+def test_facets_leave_nothing_out(pyf, tmp_path, kind):
+    """The column of the facets was read as one more group: "20 values left out" of a complete table."""
+    rows = [(g, s, v + day, day) for day in (1, 2) for g in ("WT", "KO") for s in ("f", "m") for v in (1.0, 1.5, 2.0, 2.2, 3.0)]
+    csv = str(tmp_path / "facets.csv")
+    table = pd.DataFrame(rows, columns=["group", "sex", "value", "day"])
+    (table if kind == "grouped" else table.drop(columns="sex")).to_csv(csv, index=False)
+    out = M.add_data_plot(pyf, [], csv, kind=kind, facet="day")
+    assert "added" in out and "DATA:" not in out, out
+    table.loc[3, "value"] = None                        # one really missing is still told
+    (table if kind == "grouped" else table.drop(columns="sex")).to_csv(csv, index=False)
+    out = M.add_data_plot(pyf, [], csv, kind=kind, facet="day")
+    assert "DATA:" in out and "not a number" not in out, out

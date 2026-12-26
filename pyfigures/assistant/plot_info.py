@@ -248,6 +248,18 @@ def _groups(spec: dict) -> dict | None:
     return None
 
 
+def without_facets(spec: dict) -> dict:
+    """*spec* with the columns its plots read: all but those of the facets, when none are named
+    (with them, a table group / value / day was read as three groups, "20 values left out")."""
+    facets = [f for f in (spec.get('facet'), spec.get('facet_row')) if f]
+    if not facets or spec.get('columns'):
+        return spec
+    from staplot import api
+    where, skip = spec.get('where'), spec.get('skip_rows')
+    names = [api.facet_levels(spec['csv'], f, where, skip)[0] for f in facets]
+    return {**spec, 'columns': [str(c) for c in api.read_table(spec['csv'], skip).columns if str(c) not in names]}
+
+
 def data_cleaning(spec: dict) -> str | None:
     """staplot's account of the CSV's left-out cells (staplot >= 0.1.1), cached with the
     statistics; None with an older staplot or for a grouped (two-factor) table."""
@@ -258,6 +270,10 @@ def data_cleaning(spec: dict) -> str | None:
         st = os.stat(_table_file(csv))
     except (OSError, TypeError):
         return None
+    try:
+        spec = without_facets(spec)
+    except Exception:
+        return None                          # the plot itself says what is wrong with its table
     cols = spec.get('columns') or None
     sel = {k: v for k, v in _sel(spec).items() if k != 'subject'}      # the values left out are the same
     key = ('cleaning', csv, st.st_mtime_ns, st.st_size, tuple(cols or ()), spec.get('where'),
