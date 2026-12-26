@@ -96,7 +96,10 @@ def describe_call(call):
     """One line for the user: the operation and its arguments."""
     tool, args = call['tool'], call.get('arguments') or {}
     if tool == 'use_pyfigures_tool':
-        tool, args = args.get('tool_name', '?'), args.get('arguments') or {}
+        inner = args.get('arguments') or {}
+        if not args.get('tool_name') and isinstance(inner, dict) and inner.get('tool_name'):
+            args, inner = inner, inner.get('arguments') or {}
+        tool, args = args.get('tool_name', '?'), inner
     text = json.dumps(args, ensure_ascii=False)
     return f'{tool} {text if len(text) < 200 else text[:197] + "…"}'
 
@@ -118,6 +121,7 @@ def _names_a_file(value, key=''):
     mappings too. Only plain string values were checked: list-valued 'paths' (dropping
     files into the figure) and nested ones got through (review 2026-12-17)."""
     k = str(key).lower().rstrip('s') if key else ''
+    value = _as_json(value)
     if isinstance(value, str):
         v = value.strip()
         if not v or v == 'live':
@@ -130,24 +134,41 @@ def _names_a_file(value, key=''):
     return False
 
 
+def _as_json(value):
+    """Arguments sent as JSON text, read (the dispatcher may read them too)."""
+    if isinstance(value, str) and value.lstrip()[:1] in ('{', '['):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def _operations(value):
+    """Every operation named in the arguments, at any depth: in a batch step, or one level too
+    deep, where the dispatcher also accepts it (2026-12-26: an export written that way ran
+    without the click)."""
+    value = _as_json(value)
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key in ('tool_name', 'tool') and isinstance(inner, str):
+                yield inner
+            yield from _operations(inner)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _operations(inner)
+
+
 def writes_files(call):
     """The call needs the person's click even in Automatic mode: it saves, exports or
     runs a script, drives the app's own menus / dialogs, or names a file or folder
     anywhere in its arguments (the open figure's own 'live' path apart); a batch needs
     one when any of its steps does."""
-    tool, args = call['tool'], call.get('arguments') or {}
-    if tool == 'use_pyfigures_tool':
-        batch = args.get('batch') if isinstance(args, dict) else None
-        if isinstance(batch, list) and any(
-                writes_files({'tool': 'use_pyfigures_tool', 'arguments': step if isinstance(step, dict) else {}})
-                or (isinstance(step, dict) and writes_files({'tool': str(step.get('tool_name', step.get('tool', ''))),
-                                                             'arguments': step.get('arguments') or {}}))
-                for step in batch):
+    args = call.get('arguments') or {}
+    for name in [str(call['tool']), *_operations(args)]:
+        name = name.strip().lower()
+        if any(word in name for word in _FILE_WORDS) or name.startswith(_NATIVE_PREFIXES):
             return True
-        tool, args = str(args.get('tool_name', '')), args.get('arguments') or {}
-    name = str(tool).lower()
-    if any(word in name for word in _FILE_WORDS) or name.startswith(_NATIVE_PREFIXES):
-        return True
     return _names_a_file(args)
 
 

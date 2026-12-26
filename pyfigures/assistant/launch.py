@@ -50,6 +50,10 @@ def shareable_window(window):
     new.current_index = window.current_index
     new.counter = getattr(window, 'counter', 0)
     new.current_file = window.current_file
+    new._document_id = window._document_id
+    if not new.current_file:
+        # never saved: its caption, statistics, alt text are in the closing window's own folder
+        new._copy_sidecars(window._sidecar_base(), new._sidecar_base())
     new._recovered_from = getattr(window, '_recovered_from', None)
     for name in ('main_space_spinner', 'size_spinbox'):
         getattr(new, name).setValue(getattr(window, name).value())

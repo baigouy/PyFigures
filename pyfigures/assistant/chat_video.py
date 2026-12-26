@@ -449,6 +449,7 @@ class Film:
         dock = launch.attach_sidecar(window)
         self.dock, self.window = dock, dock.parent()
         self.window._edit_hint_shown = True
+        self.window._script_answer = False      # off-screen: nobody can answer the script question
         self.window.show()
         self.window.resize(*WINDOW_SIZE)
         self.window.resizeDocks([dock], [DOCK_WIDTH], Qt.Orientation.Horizontal)
@@ -485,7 +486,8 @@ class Film:
         if kind == 'snapshot' and Path(path).with_suffix('.ui.json').is_file():
             adopt(self.session, Path(path))
         elif kind in ('snapshot', 'document'):
-            self.window.reload_state(str(path), append=False)
+            if self.window.reload_state(str(path), append=False) is False:
+                raise ValueError(f'{Path(path).name} has panel scripts that PyFigures did not write: it is not filmed')
         _images_loaded(self.app, self.window)
         if self.start['replay']:
             self.progress(f'replaying requests {self.start["replay"][0]}–{self.start["replay"][-1]} silently')

@@ -276,15 +276,24 @@ def result_text(out, limit=4000) -> str:
 
 
 # -- a procedure on a .pyf file (no window open): an off-screen window shares it ------------
-def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True) -> dict:
+def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True, trust_scripts=False) -> dict:
     """Open *pyf_path* in an off-screen PyFigures window, run every step of
     *procedure* (a path or a list of Steps), save to *out_path* (default: in place).
     A run that stopped at a failed step (*stop_on_error*) saves nothing: the half-edited
     figure was written over the source file (review 2026-12-17).
+    A figure whose panel scripts PyFigures did not write is refused (ValueError) unless
+    *trust_scripts*, the person having agreed: nobody sees a question of this window.
     Returns {'done', 'total', 'failed': [(step number, error)], 'saved', 'output'}
     ('output' is None when nothing was saved)."""
     import shutil
     import threading
+    from pyfigures import script_trust
+    if not trust_scripts:
+        scripts = script_trust.untrusted(Path(pyf_path).read_text(encoding='utf-8'))
+        if scripts:
+            raise ValueError(f'{Path(pyf_path).name} contains {len(scripts)} panel script(s) that PyFigures did not '
+                             'write, so the procedure was not run and nothing was saved. Open the figure in '
+                             'PyFigures, which asks about them, then use Tools > Run a procedure…')
     from batoolset.settings.global_settings import set_UI
     from qtpy.QtWidgets import QApplication
     set_UI()
@@ -296,7 +305,11 @@ def run_procedure_on_file(procedure, pyf_path, out_path=None, stop_on_error=True
     import tempfile
     EZFIG_GUI.show_tips = lambda self: None
     window = PartnerGUI()
-    window.reload_state(str(pyf_path), append=False)
+    window._script_answer = bool(trust_scripts)      # also for scripts the steps add
+    if window.reload_state(str(pyf_path), append=False) is False:
+        window._dirty = False
+        window.close()
+        raise ValueError(f'{Path(pyf_path).name} could not be opened; nothing was saved')
     window.current_file = str(pyf_path)
     # a runtime folder of its own: a PyFigures window sharing its figure with the chat
     # (same user folder) would refuse a second shared window
@@ -370,6 +383,8 @@ def main(argv=None) -> int:
     rn.add_argument('figure')
     rn.add_argument('--out')
     rn.add_argument('--keep-going', action='store_true', help='go on after a failed step')
+    rn.add_argument('--trust-scripts', action='store_true',
+                    help='run the panel scripts of the figure and of the steps, whoever wrote them')
     a = p.parse_args(argv)
     if a.cmd == 'steps':
         steps = load_steps(a.chat)
@@ -380,7 +395,12 @@ def main(argv=None) -> int:
     if a.cmd == 'save':
         print(save_procedure(procedure_steps(load_steps(a.chat)), a.procedure, source=a.chat))
         return 0
-    result = run_procedure_on_file(a.procedure, a.figure, a.out, stop_on_error=not a.keep_going)
+    try:
+        result = run_procedure_on_file(a.procedure, a.figure, a.out, stop_on_error=not a.keep_going,
+                                       trust_scripts=a.trust_scripts)
+    except ValueError as e:
+        print(f'ERROR: {e}')
+        return 1
     print(json.dumps(result, indent=2))
     return 0 if not result['failed'] else 1
 

@@ -17,7 +17,7 @@ import traceback
 from batoolset.drawings.shapes.rectangle2d import Rectangle2D
 from batoolset.GUI.open import OpenFileOrFolderWidget
 from batoolset.pyqts.tools import check_antialiasing, get_shape_after_rotation_and_crop, \
-    get_original_shape_from_rect_and_angle, get_centroid, create_dim_slider, clear_layout, select_in_combobox
+    get_original_shape_from_rect_and_angle, get_centroid, create_dim_slider, clear_layout
 from pyfigures.gui.ctrl_key import getCtrlModifier, getCtrlModifierAsString
 from batoolset.serializations.tools import clone_object
 from pyfigures.flip import legacy_state as legacy_flip_state
@@ -1751,6 +1751,8 @@ class MainWindow(QWidget):
             self.timer.setInterval(800)  # delay in milliseconds
             self.timer.timeout.connect(self.update_other_spin_box)
             self.source = None
+            self._display_range_step = 1.
+            self._shown_display_range = {}      # spin box: (value shown, exact value loaded)
 
             # your other code here
             self.timer_dim_slider = QTimer(self)
@@ -2590,28 +2592,16 @@ class MainWindow(QWidget):
     def update_normalization(self):
         # print('update_normalization called --> ACTION REQUIRED!!!')
 
+        if self.timer.isActive():
+            self.update_other_spin_box()        # what is being typed wins over a refresh
+
         self.ignore_changes = True
 
         if self.qt_viewer.background and self.qt_viewer.background.normalization and isinstance(self.qt_viewer.background.img, np.ndarray):
-            self.min_max_combo_box.setCurrentIndex(0)
-            try:
-                select_in_combobox(self.min_max_combo_box, self.qt_viewer.background.normalization['range'])
-            except Exception:
-                logger.debug('ignored', exc_info=True)
-            # self.max_combo_box.setCurrentIndex(0)
-            # try:
-            #     select_in_combobox(self.max_combo_box, self.qt_viewer.background.normalization['max'])
-            # except:
-            #     pass
-            try:
-                self.max_spin_box.setValue(self.qt_viewer.background.normalization['max_value'])
-            except Exception:
-                self.max_spin_box.setValue(self.qt_viewer.background.img.max())
-            try:
-                self.min_spin_box.setValue(self.qt_viewer.background.normalization['min_value'])
-            except Exception:
-                # self.min_spin_box.setValue(0)
-                self.min_spin_box.setValue(self.qt_viewer.background.img.min())
+            normalization = self.qt_viewer.background.normalization
+            # (searched by its text, the saved range was never found and came back as "Whole Stack")
+            self.min_max_combo_box.setCurrentIndex(max(0, self.min_max_combo_box.findData(normalization.get('range'))))
+            self._show_display_range(normalization.get('min_value'), normalization.get('max_value'))
             # (each box used to be loaded from the OTHER setting, so reopening the
             # editor swapped "per channel" and "ignore hot spots")
             try:
@@ -2624,17 +2614,62 @@ class MainWindow(QWidget):
                 self.ignore_hot_spots.setChecked(False)
         else:
             self.min_max_combo_box.setCurrentIndex(0)
-            # self.max_combo_box.setCurrentIndex(0)
-            self.max_spin_box.setValue(255)
-            self.min_spin_box.setValue(0)
-            if isinstance(self.qt_viewer.background.img, np.ndarray):
-                self.max_spin_box.setValue(self.qt_viewer.background.img.max())
-                self.min_spin_box.setValue(self.qt_viewer.background.img.min()) # shall I put 0 or min ????
-                # self.min_spin_box.setValue(0) # shall I put 0 or min ????
+            self._show_display_range()
             self.per_channel_checkbox.setChecked(False)
             self.ignore_hot_spots.setChecked(False)
 
         self.ignore_changes = False
+
+    def _show_display_range(self, low=None, high=None):
+        """Show the display range in the two boxes without saving it back into the image. A limit
+        that is not given is the image's own. Float images get the decimals they need."""
+        img = self.qt_viewer.background.img if self.qt_viewer.background else None
+        is_float = isinstance(img, np.ndarray) and img.dtype.kind == 'f'
+        lowest, highest = 0., 255.
+        if isinstance(img, np.ndarray) and img.size and img.dtype.kind in 'buif':
+            values = img[np.isfinite(img)] if is_float else img
+            if values.size:
+                lowest, highest = float(values.min()), float(values.max())
+
+        def number(value, default):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return default
+            return value if np.isfinite(value) else default
+        low, high = number(low, lowest), number(high, highest)
+        decimals = 0
+        if is_float or not (low.is_integer() and high.is_integer()):
+            # four significant digits of the narrowest of the two ranges
+            spans = [s for s in (abs(high - low), abs(highest - lowest)) if s > 0]
+            decimals = int(np.clip(4 - np.floor(np.log10(min(spans))), 2, 15)) if spans else 4
+        self._display_range_step = 10. ** -decimals
+        bound = max(2. ** 32, *(2 * abs(v) for v in (low, high, lowest, highest)))
+        signed = is_float or min(low, lowest) < 0
+        self._shown_display_range = {}
+        for spin, value, smallest in ((self.min_spin_box, low, 0), (self.max_spin_box, high, 1)):
+            spin.blockSignals(True)
+            spin.setDecimals(decimals)
+            spin.setSingleStep(1 if not decimals else max(abs(highest - lowest) / 100, self._display_range_step))
+            spin.setRange(-bound if signed else 0 if decimals else smallest, bound)
+            spin.setValue(value)
+            spin.blockSignals(False)
+            self._shown_display_range[spin] = (spin.value(), value)
+
+    def _display_limit(self, spin):
+        """The limit in *spin*: the exact loaded one as long as the box still shows it."""
+        shown, exact = self._shown_display_range.get(spin, (None, None))
+        return exact if spin.value() == shown else spin.value()
+
+    def flush_pending_changes(self):
+        """Apply now what waits for a pause in typing (called on Ok)."""
+        for timer, apply in ((self.timer, self.update_other_spin_box),
+                             (self.timer_proj_range, self.apply_proj_z_range),
+                             (self.timer_dim_slider, self.slider_dimension_value_changed)):
+            if timer.isActive():
+                timer.stop()
+                if self.qt_viewer.background:
+                    apply()
 
     def update_projection(self):
         self.ignore_changes = True
@@ -3022,11 +3057,12 @@ class MainWindow(QWidget):
         if self.source == self.min_spin_box:
             min_value = self.min_spin_box.value()
             if min_value >= self.max_spin_box.value():
-                self.max_spin_box.setValue(min_value + 1)
+                self.max_spin_box.setValue(min_value + self._display_range_step)
         elif self.source == self.max_spin_box:
             max_value = self.max_spin_box.value()
             if max_value <= self.min_spin_box.value():
-                self.min_spin_box.setValue(max_value - 1)
+                self.min_spin_box.setValue(max_value - self._display_range_step)
+        self.timer.stop()                       # applied here: not a second time by the timer
         self.emit_params_changed()
 
     def on_min_max_combo_box_changed(self, index):
@@ -3065,8 +3101,8 @@ class MainWindow(QWidget):
         # print('emit_params_changed really entering')
         normalization = {
             "range": self.min_max_combo_box.currentData(),
-            "min_value": self.min_spin_box.value(),
-            "max_value": self.max_spin_box.value(),
+            "min_value": self._display_limit(self.min_spin_box),
+            "max_value": self._display_limit(self.max_spin_box),
             "per_channel": self.per_channel_checkbox.isChecked(),
             "ignore_hot_spots": self.ignore_hot_spots.isChecked(),
         }
@@ -3620,6 +3656,7 @@ class MainWindow(QWidget):
         if self.qt_viewer.background:
             warning_dialog = QMessageBox(parent=self)
             warning_dialog.setWindowTitle("Warning")
+            warning_dialog.setProperty('pyfigures_private', True)   # only the person answers, never the chat's model
             warning_dialog.setText("Caution: Executing arbitrary code can pose significant risks, including system damage or data loss. Please ensure you trust the source and understand the implications before proceeding. \n\nAre you certain you want to continue?")
             warning_dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             warning_dialog.setDefaultButton(QMessageBox.No)

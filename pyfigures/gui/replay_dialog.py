@@ -17,6 +17,7 @@ from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDi
                             QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from pyfigures.assistant import chat_replay as R
+from pyfigures.assistant.assistant_actions import figure_identity, same_figure
 from pyfigures import temp_folders as _temp_folders
 
 _GREY, _RED, _GREEN = QColor(140, 140, 140), QColor(200, 40, 40), QColor(30, 140, 60)
@@ -81,7 +82,7 @@ class ReplayDialog(QDialog):
         self.resize(1000, 640)
         self.all_steps, self.steps, self.source = [], [], None
         self.now = {}                 # id(step) -> (ok, text)
-        self.snapshot = None
+        self.snapshot = self.figure = self.history = None       # of the figure before the first step
         self.runner = None
 
         top = QHBoxLayout()
@@ -246,9 +247,13 @@ class ReplayDialog(QDialog):
             if shared is not self.window:
                 self._follow(shared)
             self.runner = R.Runner(document_of(self.window))
-        if self.snapshot is None:
+        if self.snapshot is None or not same_figure(self.figure, self.window):
+            w = self.window
+            w._flush_pending_checkpoints()       # an edit made just before is not one of the steps
             self.snapshot = str(Path(_temp_folders.make('pyfigures_replay_')) / 'before.pyf')
-            self.window._save_state_to_file(self.snapshot)
+            w._save_state_to_file(self.snapshot)
+            self.figure = figure_identity(w)
+            self.history = (list(w.undo_stack), list(w.redo_stack), w.current_index, w.last_called_state)
 
     def _follow(self, window):
         """The figure moved to *window*: this dialog goes with it (a child of the closed
@@ -325,7 +330,19 @@ class ReplayDialog(QDialog):
         if self.snapshot is None:
             self.status.setText('Nothing was run yet.')
             return
-        self.window.reload_state(self.snapshot, append=False)
+        w = self.window
+        if not same_figure(self.figure, w):
+            self.status.setText('The steps were run on another figure, which is not open in this window now: '
+                                'nothing was changed.')
+            return
+        w._flush_pending_checkpoints()
+        if w.reload_state(self.snapshot, append=False, skip_add_to_stack=True) is False:
+            return
+        # Ctrl+Z goes on from before the first step (it brought the last step back)
+        w.undo_stack, w.redo_stack, w.current_index, w.last_called_state = (
+            list(self.history[0]), list(self.history[1]), *self.history[2:])
+        w.update_button_state()
+        w._mark_after_undo()
         self.now = {}
         for row in range(len(self.steps)):
             self._mark(row)

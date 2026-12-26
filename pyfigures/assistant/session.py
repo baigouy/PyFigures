@@ -27,6 +27,8 @@ EZFIG_GUI = PartnerGUI
 STATE = runtime_dir()
 KEPT_ANSWERS = 100          # answers kept for a repeated request ID (the IDs all are)
 _FORGOTTEN = object()
+SCRIPT_REFUSED = ('SCRIPT_REFUSED: this edit adds a panel script that PyFigures did not write and the user has not '
+                  'accepted. Nothing was changed.')
 
 
 def _same_path(path):
@@ -120,12 +122,14 @@ class Session:
         self.recovery = Recovery(self, recovery_dir or STATE)
         window._live_session = self
         self._sidecars_seen = None
+        self._sidecars_figure = None          # the window's figure (_document_id) they belong to
         # sharing stopped and started again before a save: the chat's unsaved text goes on
         previous = getattr(window, '_chat_sidecars', None)
         if previous is not None and previous._sidecars_seen is not None:
             Path(self._staged_base()).parent.mkdir(parents=True, exist_ok=True)
             window._copy_sidecars(previous._staged_base(), self._staged_base())
             self._sidecars_seen = previous._sidecars_seen
+            self._sidecars_figure = previous._sidecars_figure
         window._chat_sidecars = self          # kept after sharing stops: Save still needs it
         from .pointer_context import PointerContext
         self.pointer = PointerContext(self)
@@ -185,11 +189,13 @@ class Session:
     def _sidecars_match(self, base):
         """The working copy belongs to the figure at *base*, as its files are now."""
         self._sidecars_seen = (_same_path(base), self._read_sidecars(base))
+        self._sidecars_figure = getattr(self.window, '_document_id', None)
 
     def refresh_sidecars(self, base=None, start=False):
         """Bring in the working copy what changed beside the figure since it was read: a
         caption typed in the window, or another figure opened (its old text was used for
-        both). Text the chat wrote and nobody changed since stays."""
+        both). Text the chat wrote and nobody changed since stays, until the figure is given
+        up: opened again, the same file has only what was saved."""
         if self._sidecars_seen is None and not start:
             return
         base, staged = base or self.window._sidecar_base(), self._staged_base()
@@ -197,13 +203,16 @@ class Session:
             return                                    # an edit is running on the working copy
         now = self._read_sidecars(base)
         seen_base, seen = self._sidecars_seen or (None, {})
+        figure = getattr(self.window, '_document_id', None)
+        if figure != self._sidecars_figure:
+            seen_base = None
         for ext, data in now.items():
             if _same_path(base) != seen_base or data != seen.get(ext):
                 if data is None:
                     Path(staged + ext).unlink(missing_ok=True)
                 else:
                     Path(staged + ext).write_bytes(data)
-        self._sidecars_seen = (_same_path(base), now)
+        self._sidecars_seen, self._sidecars_figure = (_same_path(base), now), figure
 
     def copy_sidecars_to(self, dst_base, base=None, becomes_figure=False):
         """The figure's sidecars, with what the chat wrote, copied beside *dst_base*.
@@ -211,6 +220,8 @@ class Session:
         window then works on *dst_base* (Save, Save As)."""
         base = base or self.window._sidecar_base()
         self.refresh_sidecars(base)
+        if _same_path(dst_base) != _same_path(base):
+            self.window._drop_replaced_sidecars(base if self._sidecars_seen is None else self._staged_base(), dst_base)
         self.window._copy_sidecars(base, dst_base)
         if self._sidecars_seen is not None:
             self.window._copy_sidecars(self._staged_base(), dst_base)
@@ -560,7 +571,8 @@ class Session:
                         old_path, old_dirty = w.current_file, w._dirty
                         old_history = (list(w.undo_stack), list(w.redo_stack), w.current_index, w.last_called_state)
                         try:
-                            w.reload_state(path, append=False, skip_add_to_stack=True)
+                            if w.reload_state(path, append=False, skip_add_to_stack=True) is False:
+                                raise ValueError(SCRIPT_REFUSED)
                             panel.repaint()
                             page_fit = ''
                             if op == 'arrange_rows':
@@ -1022,7 +1034,8 @@ class Session:
             old_path, old_dirty = w.current_file, w._dirty
             old_history = (list(w.undo_stack), list(w.redo_stack), w.current_index, w.last_called_state)
             try:
-                w.reload_state(str(path), append=False, skip_add_to_stack=True)
+                if w.reload_state(str(path), append=False, skip_add_to_stack=True) is False:
+                    raise ValueError(SCRIPT_REFUSED)
                 if name == 'resize_figure':
                     # Native file tools update geometry, not the live GUI control
                     # used by subsequent Split/resize actions. Use effective

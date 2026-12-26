@@ -1,6 +1,7 @@
 """Message checkpoints (Undo / Redo of one answer) and the durable action journal."""
 import hashlib
 import json
+import os
 import shutil
 import time
 import uuid
@@ -21,6 +22,21 @@ def atomic_json(path, value):
             if attempt == 5:
                 raise
             time.sleep(0.03 * (attempt + 1))
+
+
+def figure_identity(window):
+    """Which figure the window shows: *id* is new for each figure opened or started (Save As
+    keeps it), *file* also recognises it once PyFigures was closed and opened again."""
+    path = window.current_file
+    return dict(id=getattr(window, '_document_id', None),
+                file=os.path.normcase(os.path.abspath(path)) if path else None,
+                name=os.path.basename(path) if path else None)
+
+
+def same_figure(identity, window):
+    """*identity* (None in a journal of an older version: not known) is the window's figure."""
+    now = figure_identity(window)
+    return not identity or identity['id'] == now['id'] or bool(now['file']) and identity['file'] == now['file']
 
 
 def ui_state(window):
@@ -70,6 +86,55 @@ def digest(path):
         if item.exists():
             result.update(item.read_bytes())
     return result.hexdigest()
+
+
+_PIXELS = ('x', 'y', 'width', 'height', 'scale', 'size')         # rounded when a figure is opened
+
+
+def _same_value(a, b, tag=None):
+    a, b = (a or '').strip(), (b or '').strip()
+    if a == b:
+        return True
+    try:
+        x, y = float(a or 0), float(b or 0)
+        room = 0.01 if tag in _PIXELS else 1e-6
+        return abs(x - y) <= max(1.0 if tag in _PIXELS and tag != 'scale' else 0.0, room * max(abs(x), abs(y)))
+    except ValueError:
+        return {a, b} <= {'', 'None', '0', '0.0', 'False'}
+
+
+def _same_element(a, b):
+    skip = lambda parent: [c for c in parent if c.tag != '_proxy_stale' and not (parent.tag == 'Group' and c.tag == 'ID')]
+    if a.tag != b.tag or not _same_value(a.text, b.text, a.tag):
+        return False
+    left, right = ({}, {})
+    for parent, by_tag in ((a, left), (b, right)):
+        for child in skip(parent):
+            by_tag.setdefault(child.tag, []).append(child)
+    for tag in set(left) | set(right):
+        one, two = left.get(tag, []), right.get(tag, [])
+        if len(one) != len(two):
+            # an empty field written by one side only
+            if all(not len(c) and _same_value(c.text, None) for c in one + two):
+                continue
+            return False
+        if not all(_same_element(x, y) for x, y in zip(one, two)):
+            return False
+    return True
+
+
+def same_content(first, second):
+    """The two saved figures are the same but for what opening one again changes: sizes rounded
+    to pixels, empty fields, the order of the fields."""
+    import xml.etree.ElementTree as ET
+    if not _same_element(ET.parse(first).getroot(), ET.parse(second).getroot()):
+        return False
+    for suffix in SIDECARS:
+        one, two = (p.with_suffix(suffix) for p in (first, second))
+        if (one.read_bytes() if one.exists() else None) != (two.read_bytes() if two.exists() else None):
+            return False
+    one, two = (json.loads(p.with_suffix('.ui.json').read_text(encoding='utf-8')) for p in (first, second))
+    return all(one[k] == two[k] for k in ('spacing', 'automatic', 'first', 'background')) and _same_value(str(one['width']), str(two['width']), 'width')
 
 
 def _panel_rects(shapes):
@@ -125,7 +190,8 @@ def adopt(session, path):
     from qtpy.QtCore import QSignalBlocker
     w = session.window
     old_path = w.current_file
-    w.reload_state(str(path), append=False, skip_add_to_stack=True)
+    if w.reload_state(str(path), append=False, skip_add_to_stack=True) is False:
+        raise ValueError('The figure was not opened: its panel scripts were not accepted. Nothing was changed.')
     meta = json.loads(path.with_suffix('.ui.json').read_text(encoding='utf-8'))
     for widget, value, method in [(w.main_space_spinner, meta['spacing'], 'setValue'),
                                   (w.size_spinbox, meta['width'], 'setValue'),
@@ -182,20 +248,41 @@ class ActionManager:
         self.session._turn_submission_target=None
         from .submission_review import target_from_text
         named = target_from_text(text)
-        if named:                    # kept for later turns ("is it ready?")
+        if named:                    # kept for later turns ("is it ready?") on this figure
             self.session._named_submission_target = named
+            self.session._named_submission_figure = getattr(self.session.window, '_document_id', None)
         start = time.monotonic()
         ident = uuid.uuid4().hex
         folder = self.root / ident
         folder.mkdir()
         before = folder / 'before.pyf'
         baseline = capture(self.session, before)
-        record = dict(id=ident, request=text, status='running',
+        record = dict(id=ident, request=text, status='running', figure=figure_identity(self.session.window),
                       before=str(before), baseline=baseline, operations=[], created_at=time.time())
         self.active = dict(folder=folder, record=record)
         record['checkpoint_ms'] = round((time.monotonic() - start) * 1000, 1)
         self.persist()
         return dict(id=ident, checkpoint_ms=record['checkpoint_ms'])
+
+    def _figure_changed(self):
+        """Another figure was opened since the action began (or since it followed it here)."""
+        return self.active['record']['figure']['id'] != figure_identity(self.session.window)['id']
+
+    def _follow_figure(self):
+        """The message goes on in another figure (opened by the person or by the chat): it is
+        now about that one, and its Undo comes back to that one as it was opened."""
+        a, record = self.active, self.active['record']
+        for old in a['folder'].glob('latest.*'):
+            old.unlink()
+        record['earlier_figure'] = dict(record['figure'], operations=record['operations'])
+        record['figure'], record['operations'] = figure_identity(self.session.window), []
+        record['baseline'] = capture(self.session, Path(record['before']))
+
+    def _check_figure(self, record):
+        if not same_figure(record.get('figure'), self.session.window):
+            name = record['figure']['name'] or 'a figure that was never saved'
+            raise ValueError(f'This message changed another figure ({name}), not the one open in this window. '
+                             'Nothing was changed here.')
 
     def dispatch(self, req):
         a = self.active
@@ -204,6 +291,8 @@ class ActionManager:
         mutating = op not in ('inspect', 'letter_state', 'preview', 'panel_source', 'overlay_contrast', 'readability', 'submission_review', 'inspect_annotation_objects')
         item = None
         if mutating:
+            if self._figure_changed():
+                self._follow_figure()
             item = dict(request_id=req['request_id'], operation=op, arguments=req.get('arguments', {}),
                         status='pending', started_at=time.time())
             a['record']['operations'].append(item)
@@ -232,8 +321,15 @@ class ActionManager:
         if not a:
             return {}
         after = a['folder'] / 'after.pyf'
+        if self._figure_changed():
+            # another figure is open now: this one as the message last left it
+            after = a['folder'] / 'latest.pyf'
+            if not after.exists():
+                after = Path(a['record']['before'])
+            a['record']['after_digest'] = digest(after)
+        else:
+            a['record']['after_digest'] = capture(self.session, after)
         a['record']['after'] = str(after)
-        a['record']['after_digest'] = capture(self.session, after)
         changed = a['record']['baseline'] != a['record']['after_digest']
         a['record']['changed'] = changed
         a['record']['status'] = 'interrupted' if interrupted else 'applied' if changed else 'no_change'
@@ -250,6 +346,7 @@ class ActionManager:
         # an old journal's never-applied draft (the preview mode removed 2026-11-21) is not undone
         if record['status'] not in ('applied', 'interrupted') or (record['status'] == 'interrupted' and record.get('preview')):
             raise ValueError('This action is not currently applied')
+        self._check_figure(record)
         if capture(self.session, folder / 'undo_check.pyf') != record['after_digest']:
             raise ValueError('Later edits exist. Undo those first; this message cannot be reversed without overwriting them.')
         w = self.session.window
@@ -275,14 +372,15 @@ class ActionManager:
             raise ValueError('Finish the current action before redoing a message')
         if ident is None:
             records = [json.loads(p.read_text()) for p in self.root.glob('*/journal.json')]
-            undone = [r for r in records if r['status'] == 'undone']
+            undone = [r for r in records if r['status'] == 'undone' and same_figure(r.get('figure'), self.session.window)]
             if not undone:
-                raise ValueError('No undone assistant message is available to redo')
+                raise ValueError('No undone assistant message is available to redo in this figure')
             ident = max(undone, key=lambda r: r.get('undone_at', 0))['id']
         folder = self.folder(ident)
         record = json.loads((folder / 'journal.json').read_text())
         if record['status'] != 'undone':
             raise ValueError('This message is not currently undone')
+        self._check_figure(record)
         if capture(self.session, folder / 'redo_check.pyf') != record.get('undo_digest'):
             raise ValueError('Later edits exist. Redo would overwrite them; no change made.')
         w = self.session.window
@@ -291,9 +389,13 @@ class ActionManager:
         try:
             w.save_state(show_popup=False)
             adopt(self.session, Path(record['after']))
-            actual = capture(self.session, folder / 'redo_verified.pyf')
-            if actual != record['after_digest']:
+            verified = folder / 'redo_verified.pyf'
+            actual = capture(self.session, verified)
+            # "Redo verification failed" nearly every time: opened again, a figure is written
+            # with rounded sizes and its fields in another order (2026-12-26)
+            if actual != record['after_digest'] and not same_content(Path(record['after']), verified):
                 raise ValueError('Redo verification failed')
+            record['after_digest'] = actual          # what the next Undo compares with
             w.save_state(show_popup=False)
             record['status'] = 'applied'
             record['redone_at'] = time.time()

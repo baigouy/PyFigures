@@ -970,6 +970,12 @@ class EZFIG_GUI(QMainWindow):
         # self.installEventFilter(self.event_filter)
 
 
+    def _new_document(self):
+        """The window now shows another figure (Save As keeps the same one): what the chat did
+        to the previous one is not undone here."""
+        import uuid
+        self._document_id = uuid.uuid4().hex
+
     def activate_or_reset_undo_redo(self):
         self.undo_stack = []
         self.redo_stack = []
@@ -977,6 +983,7 @@ class EZFIG_GUI(QMainWindow):
         self.counter = 0
         self.last_called_state = None
         self.current_file = None
+        self._new_document()
         self._recovered_from = None      # the file a recovered figure comes from ('' if none)
 
         # remove the undo files of the previous session before dropping the reference
@@ -4085,13 +4092,29 @@ class EZFIG_GUI(QMainWindow):
         to the script question), and the window keeps its figure, file and history."""
         if action_label and not self._maybe_save_before_discard(action_label):
             return False
-        if self.reload_state(path, append=False) is False:
-            return False
+        with self._missing_images_told_later():
+            if self.reload_state(path, append=False) is False:
+                return False
         self._cancel_lazy_loading()            # images still loading for the previous figure
-        self._warn_missing_images()            # (it cleared the status bar: say it again there)
         self._discard_sidecar_stash()          # and its caption, if it was never saved
         self._become_figure(path)
+        self._tell_missing_images_now()
         return True
+
+    @contextlib.contextmanager
+    def _missing_images_told_later(self):
+        """The question about missing images waits until the window is on the opened figure:
+        paths remapped from it before that were taken for the file's own, and lost."""
+        self._missing_images_wait = True
+        try:
+            yield
+        finally:
+            self._missing_images_wait = False
+
+    def _tell_missing_images_now(self):
+        if self._missing_image_files() or self._missing_image_files(unreadable=True):
+            self._initial_undo_checkpoint()    # before a remap, which is an edit Undo takes back
+            self._warn_missing_images()
 
     def save_state(self, show_popup=True):
         if self.undo_stack and self.current_index < len(self.undo_stack):
@@ -4532,13 +4555,22 @@ class EZFIG_GUI(QMainWindow):
         scripts = script_trust.untrusted(xml_string)
         if not scripts:
             return True
+        answer = getattr(self, '_script_answer', None)
+        if answer is not None:                 # an off-screen window: nobody would see the question
+            if answer:
+                script_trust.accept(scripts)
+            return answer
         name = os.path.basename(str(path)) if path else 'This figure'
-        reply = QMessageBox.warning(
-            self, 'Security Warning',
-            f'{name} contains {len(scripts)} panel script(s) that PyFigures did not write. '
-            'Opening it runs them on this computer, with your rights, now and each time '
-            'it is opened.\n\nOnly open it if you trust where it comes from. Open it?',
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        self._script_question = True           # the chat's model must not answer it (native_gui)
+        try:
+            reply = QMessageBox.warning(
+                self, 'Security Warning',
+                f'{name} contains {len(scripts)} panel script(s) that PyFigures did not write. '
+                'Opening it runs them on this computer, with your rights, now and each time '
+                'it is opened.\n\nOnly open it if you trust where it comes from. Open it?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        finally:
+            self._script_question = False
         if reply != QMessageBox.Yes:
             return False
         script_trust.accept(scripts)
@@ -4817,6 +4849,8 @@ class EZFIG_GUI(QMainWindow):
         """Opening a figure whose images moved left their panels silently
         empty: say which files are missing and offer Remap image paths, with
         the missing files' folder already filled in."""
+        if getattr(self, '_missing_images_wait', False):
+            return []
         missing = self._missing_image_files()
         unreadable = self._missing_image_files(unreadable=True)
         key = frozenset(missing + unreadable)
@@ -4969,6 +5003,7 @@ class EZFIG_GUI(QMainWindow):
             return
         if opened_by_drop:
             source = opened_by_drop
+            self._new_document()
             self._bind_label_maths(source)
         if self._pyf_only_drop and not opened_by_drop:
             # a .pyf dropped onto the canvas becomes an unsaved new composition
@@ -7844,14 +7879,17 @@ class EZFIG_GUI(QMainWindow):
         if res.startswith('ERROR'):
             QMessageBox.warning(self, 'Nothing undone', res)
             return res
-        if self.reload_state(path, append=False) is False:
+        with self._missing_images_told_later():
+            opened = self.reload_state(path, append=False) is not False
+        if not opened:
             # No to the script question: the file went back, the window did not
             self._mark_dirty()
             self.statusBar().showMessage('The file was restored but not reopened: this window still '
                                          'shows the figure as it was before the undo.')
             return res
-        self.current_file = path
-        self._mark_clean()
+        self._cancel_lazy_loading()
+        self._become_figure(path)              # Ctrl+Z starts here: it brought the undone change back
+        self._tell_missing_images_now()
         self.statusBar().showMessage(res)
         return res
 
@@ -9348,7 +9386,20 @@ class EZFIG_GUI(QMainWindow):
         if chat is not None:
             chat.copy_sidecars_to(new_base, base_before, becomes_figure=True)
         else:
+            self._drop_replaced_sidecars(base_before, new_base)
             self._copy_sidecars(base_before, new_base)
+
+    def _drop_replaced_sidecars(self, base, new_base):
+        """Saving over another figure: its caption, statistics... go with it where this one
+        (*base*) has none; they were left beside the new figure and taken for its own."""
+        if os.path.normcase(os.path.abspath(base)) == os.path.normcase(os.path.abspath(new_base)):
+            return
+        for ext in self._SIDECAR_EXTS:
+            if os.path.isfile(new_base + ext) and not os.path.isfile(base + ext):
+                try:
+                    os.remove(new_base + ext)
+                except OSError:
+                    logger.error('could not remove ' + new_base + ext + ':\n' + traceback.format_exc())
 
     def save_pyfigures(self, file='auto'):
         # print('SAVING AS PZF CALLED')

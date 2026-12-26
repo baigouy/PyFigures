@@ -1099,12 +1099,12 @@ class MyWidget(QWidget):
                 painter = CroppingPainter(generator)
             else:
                 painter = QPainter(generator)
-                if not painter.isActive():
-                    # QPdfWriter could not open the file (a PDF open in Acrobat on
-                    # Windows, a read-only folder): nothing would be written
-                    QApplication.restoreOverrideCursor()
-                    raise OSError(f'could not write {path} (is it open in another program, '
-                                  f'or its folder missing or read-only?)')
+            if not painter.isActive():
+                # Qt could not open the file (a PDF open in Acrobat on Windows, a
+                # read-only file or folder): nothing would be written
+                QApplication.restoreOverrideCursor()
+                raise OSError(f'could not write {path} (is it open in another program, '
+                              f'or its folder missing or read-only?)')
             painter.translate(-bounds.x(), -bounds.y())
 
             # print(generator.title(), generator.heightMM(), generator.height(), generator.widthMM(),
@@ -4988,6 +4988,7 @@ class MyWidget(QWidget):
                 # TODO I need also restore the initial scale of the image --> so I need get it before hand
                 # print(custom_dialog.main_widget.qt_viewer.background)  # TODO --> maybe add a method to simplify that ???? because that is a bit heavy
 
+                main.flush_pending_changes()   # a value typed just before Ok counts too
                 clone = custom_dialog.main_widget.qt_viewer.background # that is why it was not working !!!
                 # the letter's own text and style (set through the chat / MCP: a capital G, its
                 # colour) live on the panel object, not in what is cloned: without this the edited

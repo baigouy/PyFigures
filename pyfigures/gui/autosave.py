@@ -416,8 +416,9 @@ def _open(window, copy) -> bool:
     if not window._maybe_save_before_discard('opening the recovered figure'):
         return False
     try:
-        if window.reload_state(about['path'], append=False) is False:
-            return False                  # No to the script question
+        with window._missing_images_told_later():
+            if window.reload_state(about['path'], append=False) is False:
+                return False              # No to the script question
     except Exception as e:
         logger.error('could not open the recovery copy ' + about['path'], exc_info=True)
         QMessageBox.warning(window, 'Recover unsaved figure',
@@ -446,4 +447,5 @@ def _open(window, copy) -> bool:
     if autosave is not None:
         autosave.adopt(copy, window)
     window.statusBar().showMessage('Recovered. Save it to keep it.', 15000)
+    window._tell_missing_images_now()
     return True

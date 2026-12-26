@@ -32,7 +32,12 @@ def _plain(image: QImage) -> QImage:
     alpha = image.convertToFormat(QImage.Format.Format_Alpha8)
     ptr = alpha.constBits()
     ptr.setsize(alpha.sizeInBytes())
-    if not any(bytes(ptr)):
+    data, line, width = bytes(ptr), alpha.bytesPerLine(), alpha.width()
+    # the picture's own columns only: the bytes that fill up each line hold anything
+    if not any(any(data[y * line:y * line + width]) for y in range(alpha.height())):
+        if image.format() == QImage.Format.Format_ARGB32_Premultiplied:
+            image = QImage(image)          # "converted", a pixel of alpha 0 turns black
+            image.reinterpretAsFormat(QImage.Format.Format_RGB32)
         return image.convertToFormat(QImage.Format.Format_RGB32).convertToFormat(QImage.Format.Format_RGB888)
     return _on_white(image)
 
